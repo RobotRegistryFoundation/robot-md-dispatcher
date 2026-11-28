@@ -10,6 +10,93 @@ from pathlib import Path
 from .cert.policy import ToolAllowlist
 
 _TRUTHY = {"1", "true", "yes", "on"}
+_FALSY = {"0", "false", "no", "off"}
+
+
+def _env_bool_with_default(var: str, *, default: bool) -> bool:
+    """Read an optional boolean env var with an explicit default.
+
+    When the variable is unset or blank, returns ``default``. Otherwise
+    recognized truthy strings return True, recognized falsy strings return
+    False, and unrecognized strings fall back to ``default`` (fail-closed when
+    ``default=True``).
+    """
+    raw = os.environ.get(var, "").strip().lower()
+    if not raw:
+        return default
+    if raw in _TRUTHY:
+        return True
+    if raw in _FALSY:
+        return False
+    return default
+
+
+def _confidence_policy_from_env(*, insecure_dev: bool = False):
+    """Build a ConfidencePolicy (RC-003) from env when enabled.
+
+    Enabled when ``ROBOT_MD_ENFORCE_CONFIDENCE`` is truthy (opt-in so clients
+    such as ``robot-md invoke`` and ``robot-md mcp`` that intentionally omit
+    ``payload.inference_confidence`` are not broken unexpectedly, while
+    operators can enable RC-003 via env without code changes). Optional
+    ``ROBOT_MD_CONFIDENCE_THRESHOLDS`` overrides per-scope thresholds as
+    comma-separated ``SCOPE:float`` pairs (e.g. ``MANIPULATE:0.9,NAVIGATE:0.85``).
+    Disabled under ``--insecure-dev`` unless explicitly set truthy.
+    """
+    from .cert.gates import ConfidencePolicy
+
+    enabled = _env_bool_with_default("ROBOT_MD_ENFORCE_CONFIDENCE", default=False)
+    if not enabled:
+        return None
+    raw = os.environ.get("ROBOT_MD_CONFIDENCE_THRESHOLDS", "").strip()
+    if not raw:
+        return ConfidencePolicy()
+    base = ConfidencePolicy()
+    thresholds = dict(base.thresholds)
+    for pair in raw.split(","):
+        pair = pair.strip()
+        if not pair or ":" not in pair:
+            continue
+        scope, _, val = pair.partition(":")
+        try:
+            parsed = float(val.strip())
+        except ValueError:
+            logging.getLogger(__name__).warning(
+                "ROBOT_MD_CONFIDENCE_THRESHOLDS: ignoring non-numeric entry %r", pair,
+            )
+            continue
+        if scope.strip() and 0.0 <= parsed <= 1.0:
+            thresholds[scope.strip().upper()] = parsed
+    return ConfidencePolicy(thresholds=thresholds)
+
+
+def _resolve_serve_security_flags(*, insecure_dev: bool) -> dict[str, bool]:
+    """Resolve fail-closed security defaults for `robot-md-gateway serve`.
+
+    Without ``--insecure-dev`` (the production default):
+      - ``require_envelope_signature`` defaults to True
+      - ``hitl_from_manifest`` defaults to True
+      - ``require_rrn_binding`` defaults to True
+      - ``check_revocation`` defaults to True (wires RR-001 revocation checks)
+    Each may still be overridden explicitly via its env var.
+
+    With ``--insecure-dev``: all four default to False (bench/dev bring-up mode)
+    unless explicitly turned on via env vars.
+    """
+    default = not insecure_dev
+    return {
+        "require_envelope_signature": _env_bool_with_default(
+            "ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE", default=default,
+        ),
+        "hitl_from_manifest": _env_bool_with_default(
+            "ROBOT_MD_HITL_FROM_MANIFEST", default=default,
+        ),
+        "require_rrn_binding": _env_bool_with_default(
+            "ROBOT_MD_REQUIRE_RRN_BINDING", default=default,
+        ),
+        "check_revocation": _env_bool_with_default(
+            "ROBOT_MD_CHECK_REVOCATION", default=default,
+        ),
+    }
 
 
 def _validate_actuator_config(*, actuator_instance: object, config: dict) -> None:
@@ -298,6 +385,16 @@ def main() -> None:
         default=None,
         help="Stdio MCP command to spawn (default: robot-md-mcp)",
     )
+    serve.add_argument(
+        "--insecure-dev",
+        action="store_true",
+        default=False,
+        help=(
+            "Bench/dev mode: default envelope signatures, manifest HiTL, RRN "
+            "binding, and key revocation checks to OFF unless enabled via env. "
+            "Without this flag, `serve` fails closed by default."
+        ),
+    )
 
     init = sub.add_parser(
         "init",
@@ -437,6 +534,7 @@ def main() -> None:
             from .auth import (
                 BearerStore,
                 RRFResolverFromEnv,
+                RRFRevocationResolverFromEnv,
                 load_actuator_section,
                 load_actuators_section,
             )
@@ -453,10 +551,23 @@ def main() -> None:
                     "clean_shutdown: %s, so every declared stop is sent at start", unclean)
             tool_allowlist = _build_tool_allowlist_from_env()
             tool_tier_requirements = _build_tool_tier_requirements_from_env()
-            require_envelope_signature = _require_envelope_signature_from_env()
+            if args.insecure_dev:
+                logging.getLogger("robot_md_gateway.security").warning(
+                    "insecure_dev_mode: --insecure-dev is set; envelope signature, "
+                    "manifest HiTL, RRN binding, and revocation checks default to OFF "
+                    "(bench/dev only — never use on an unattended robot)"
+                )
+            sec_flags = _resolve_serve_security_flags(insecure_dev=args.insecure_dev)
+            require_envelope_signature = sec_flags["require_envelope_signature"]
             freshness_policy = _freshness_policy_from_env()
-            hitl_from_manifest = _hitl_from_manifest_from_env()
-            require_rrn_binding = _require_rrn_binding_from_env()
+            hitl_from_manifest = sec_flags["hitl_from_manifest"]
+            require_rrn_binding = sec_flags["require_rrn_binding"]
+            revocation_resolver = (
+                RRFRevocationResolverFromEnv.from_env()
+                if sec_flags["check_revocation"]
+                else None
+            )
+            confidence_policy = _confidence_policy_from_env(insecure_dev=args.insecure_dev)
             pinned_manifest_path = _pinned_manifest_from_env()
             # In-memory audit chain so executed invokes are recorded (and /v1/audit/last
             # works). Restart-wiped by design; persistence is out of scope here.
@@ -532,11 +643,13 @@ def main() -> None:
                     tool_tier_requirements=tool_tier_requirements,
                     require_envelope_signature=require_envelope_signature,
                     freshness_policy=freshness_policy,
+                    confidence_policy=confidence_policy,
                     hitl_from_manifest=hitl_from_manifest,
                     require_rrn_binding=require_rrn_binding,
                     pinned_manifest_path=pinned_manifest_path,
                     audit_chain=audit_chain,
                     safety_monitor=safety_monitor,
+                    revocation_resolver=revocation_resolver,
                     actuators=actuators,
                     actuator_configs=actuator_configs,
                     bearers=bearers,
@@ -564,11 +677,13 @@ def main() -> None:
                     tool_tier_requirements=tool_tier_requirements,
                     require_envelope_signature=require_envelope_signature,
                     freshness_policy=freshness_policy,
+                    confidence_policy=confidence_policy,
                     hitl_from_manifest=hitl_from_manifest,
                     require_rrn_binding=require_rrn_binding,
                     pinned_manifest_path=pinned_manifest_path,
                     audit_chain=audit_chain,
                     safety_monitor=safety_monitor,
+                    revocation_resolver=revocation_resolver,
                     actuator=actuator_instance,
                     actuator_config=actuator_section["config"],
                     bearers=bearers,

@@ -144,7 +144,10 @@ def test_relabelling_a_motion_does_not_step_past_a_hitl_gate(scope):
 
 def test_a_motion_with_its_human_approval_still_runs_under_any_case():
     arm = _Arm()
-    policy = HiTLPolicy(required_for_scopes=frozenset({"MANIPULATE"}))
+    policy = HiTLPolicy(
+        required_for_scopes=frozenset({"MANIPULATE"}),
+        allow_unsigned_delegation=True,
+    )
     chain = [{"scope": "manipulate", "human_subject": "craig", "issued_at": 1}]
     with _client(arm, hitl_policy=policy) as client:
         response = _post(client, "arm.move_to", "MANIPULATE", delegation_chain=chain)

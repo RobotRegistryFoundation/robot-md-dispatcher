@@ -36,13 +36,19 @@ def test_none_and_empty():
 
 
 def test_check_hitl_uses_manifest_policy_for_commission():
-    p = HiTLPolicy.from_manifest_gates([{"scope": "commission", "require_auth": True}])
+    p = HiTLPolicy.from_manifest_gates(
+        [{"scope": "commission", "require_auth": True}],
+        allow_unsigned_delegation=True,
+    )
     # COMMISSION now requires a delegation chain
     ok, reason = check_hitl({"msg_id": "m", "scope": "COMMISSION"}, p)
     assert not ok and "delegation_chain" in reason
-    # with a valid human-subject chain → allowed
+    # with a valid human-subject chain (explicit unsigned dev opt-in) → allowed
     env = {"msg_id": "m", "scope": "COMMISSION",
            "delegation_chain": [{"scope": "COMMISSION", "human_subject": "op@example.com"}]}
     assert check_hitl(env, p)[0] is True
+    # default manifest policy rejects unsigned delegation chains
+    strict_p = HiTLPolicy.from_manifest_gates([{"scope": "commission", "require_auth": True}])
+    assert check_hitl(env, strict_p)[0] is False
     # a scope NOT in the manifest policy is not required
-    assert check_hitl({"msg_id": "m", "scope": "MANIPULATE"}, p)[0] is True
+    assert check_hitl({"msg_id": "m", "scope": "MANIPULATE"}, strict_p)[0] is True

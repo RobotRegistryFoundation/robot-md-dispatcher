@@ -18,6 +18,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+#: Upper bound on in-memory PropertyRecords retained in `_GLOBAL_REPORT`.
+#: Prevents unbounded memory growth in long-running `serve` processes (under
+#: systemd `MemoryMax=1G`) while preserving plenty of history for CI/HIL cert
+#: report assembly.
+DEFAULT_MAX_REPORT_RECORDS = 10_000
+
 
 @dataclass
 class PropertyRecord:
@@ -33,6 +39,7 @@ class CertReport:
     sha: str
     schema_version: str = "0.1"
     properties: list[PropertyRecord] = field(default_factory=list)
+    max_records: int = DEFAULT_MAX_REPORT_RECORDS
 
 
 _GLOBAL_REPORT: CertReport = CertReport(repo="robot-md-gateway", sha="HEAD")
@@ -66,6 +73,9 @@ def record_property(*, property_id: str, outcome: str, evidence: dict) -> None:
 
 
 def _record(*, property_id: str, outcome: str, evidence: dict) -> None:
+    if _GLOBAL_REPORT.max_records > 0 and len(_GLOBAL_REPORT.properties) >= _GLOBAL_REPORT.max_records:
+        overflow = len(_GLOBAL_REPORT.properties) - _GLOBAL_REPORT.max_records + 1
+        del _GLOBAL_REPORT.properties[:overflow]
     _GLOBAL_REPORT.properties.append(PropertyRecord(
         property_id=property_id,
         outcome=outcome,

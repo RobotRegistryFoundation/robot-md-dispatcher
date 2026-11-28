@@ -71,7 +71,8 @@ def _tick_unless_killed(self, *args, **kwargs):
 safety.SafetyMonitor.tick = _tick_unless_killed
 signal.signal(signal.SIGUSR1, lambda *_: _killed.set())
 
-sys.argv = ["robot-md-gateway", "serve", "--host", "127.0.0.1", "--port", os.environ["PORT"],
+sys.argv = ["robot-md-gateway", "serve", "--insecure-dev",
+            "--host", "127.0.0.1", "--port", os.environ["PORT"],
             "--bearers", os.environ["BEARERS"]]
 from robot_md_gateway.__main__ import main  # noqa: E402
 

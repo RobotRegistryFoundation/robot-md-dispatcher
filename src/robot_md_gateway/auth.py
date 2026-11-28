@@ -3,6 +3,11 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
+import time
+import urllib.parse
+from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -260,50 +265,158 @@ def load_actuators_section(path: Path) -> list[dict]:
     return out
 
 
+#: Allowed character set for key identifiers resolved against RRF `/v2/keys/{kid}`.
+#: Rejects slashes, `..`, query/fragment characters, whitespace, and control bytes
+#: so an untrusted envelope `kid` cannot traverse paths or inject query parameters.
+_KID_RE = re.compile(r"^[A-Za-z0-9._:@-]{1,128}$")
+
+#: Default TTL (seconds) for cached public-key PEM lookups in `RRFResolverFromEnv`.
+DEFAULT_KEY_CACHE_TTL_S = 900.0
+
+#: Upper bound on cached kids to prevent unbounded memory growth under churn.
+DEFAULT_KEY_CACHE_MAX_ENTRIES = 1024
+
+
+def is_valid_kid(kid: object) -> bool:
+    """True when ``kid`` is a non-empty, path-safe key identifier."""
+    if not isinstance(kid, str) or ".." in kid:
+        return False
+    return _KID_RE.fullmatch(kid) is not None
+
+
+def _resolver_user_agent(suffix: str) -> str:
+    try:
+        from . import __version__ as _ver  # type: ignore[attr-defined]
+    except Exception:
+        _ver = "unknown"
+    return f"robot-md-gateway/{_ver} ({suffix})"
+
+
 class RRFResolverFromEnv:
     """Resolves a kid → public-key PEM via the RRF v2 API.
 
     Reads OPENCASTOR_OPS_RRF_URL (default https://robotregistryfoundation.org).
-    Caches lookups in process memory for the gateway's lifetime; revocation
-    polling is added in Plan 6 (RR-001).
+    Validates ``kid`` strictly before URL interpolation and caches lookups with
+    a bounded TTL (default 15 minutes; ``ROBOT_MD_KEY_CACHE_TTL_S``).
     """
 
-    def __init__(self, base_url: str) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        ttl_s: float = DEFAULT_KEY_CACHE_TTL_S,
+        max_entries: int = DEFAULT_KEY_CACHE_MAX_ENTRIES,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._base = base_url.rstrip("/")
-        self._cache: dict[str, bytes] = {}
+        self._ttl_s = ttl_s
+        self._max_entries = max_entries
+        self._clock = clock
+        self._cache: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
 
     @classmethod
     def from_env(cls) -> RRFResolverFromEnv:
         default = "https://robotregistryfoundation.org"
-        return cls(os.environ.get("OPENCASTOR_OPS_RRF_URL", default))
+        raw_ttl = os.environ.get("ROBOT_MD_KEY_CACHE_TTL_S", "").strip()
+        try:
+            ttl_s = float(raw_ttl) if raw_ttl else DEFAULT_KEY_CACHE_TTL_S
+        except ValueError:
+            ttl_s = DEFAULT_KEY_CACHE_TTL_S
+        if ttl_s <= 0:
+            ttl_s = DEFAULT_KEY_CACHE_TTL_S
+        return cls(os.environ.get("OPENCASTOR_OPS_RRF_URL", default), ttl_s=ttl_s)
 
     def resolve_public_key_pem(self, kid: str) -> bytes | None:
-        if kid in self._cache:
-            return self._cache[kid]
+        if not is_valid_kid(kid):
+            return None
+        now = self._clock()
+        cached = self._cache.get(kid)
+        if cached is not None:
+            expires_at, pem = cached
+            if now < expires_at:
+                return pem
+            self._cache.pop(kid, None)
         import json
         import urllib.request
-        url = f"{self._base}/v2/keys/{kid}"
+
+        quoted_kid = urllib.parse.quote(kid, safe="")
+        url = f"{self._base}/v2/keys/{quoted_kid}"
         # Cloudflare in front of robotregistryfoundation.org rejects requests
         # with the default Python-urllib/* User-Agent (HTTP 403). Send a
         # distinct, identifying UA the WAF allows. Includes the gateway version
         # so prod log analysis can correlate kid-resolution patterns with
         # gateway releases.
-        try:
-            from . import __version__ as _ver  # type: ignore[attr-defined]
-        except Exception:
-            _ver = "unknown"
         req = urllib.request.Request(
             url,
-            headers={"User-Agent": f"robot-md-gateway/{_ver} (+kid-resolver)"},
+            headers={"User-Agent": _resolver_user_agent("+kid-resolver")},
         )
         try:
             with urllib.request.urlopen(req, timeout=5) as resp:
                 if resp.status != 200:
                     return None
                 payload = json.loads(resp.read())
-                pem = payload.get("public_key_pem", "").encode("utf-8")
-                if pem:
-                    self._cache[kid] = pem
-                return pem or None
+                if not isinstance(payload, dict):
+                    return None
+                pem = payload.get("public_key_pem", "")
+                if not isinstance(pem, str) or not pem:
+                    return None
+                pem_bytes = pem.encode("utf-8")
+                while len(self._cache) >= self._max_entries:
+                    self._cache.popitem(last=False)
+                self._cache[kid] = (now + self._ttl_s, pem_bytes)
+                return pem_bytes
+        except Exception:
+            return None
+
+
+class RRFRevocationResolverFromEnv:
+    """Polls RRF `/v2/keys/{kid}` for key revocation status (RR-001).
+
+    Returns:
+      - ``True`` if the registry reports the key revoked/rotated (HTTP 410 Gone,
+        ``revoked: true``, or ``status`` in ``{"revoked", "rotated", "disabled"}``)
+      - ``False`` if HTTP 200 reports an active, non-revoked key
+      - ``None`` on invalid kid, network/HTTP error, or unreadable response
+        (``RevocationCache`` treats ``None`` as fail-closed).
+    """
+
+    def __init__(self, base_url: str) -> None:
+        self._base = base_url.rstrip("/")
+
+    @classmethod
+    def from_env(cls) -> RRFRevocationResolverFromEnv:
+        default = "https://robotregistryfoundation.org"
+        return cls(os.environ.get("OPENCASTOR_OPS_RRF_URL", default))
+
+    def is_revoked(self, kid: str) -> bool | None:
+        if not is_valid_kid(kid):
+            return None
+        import json
+        import urllib.error
+        import urllib.request
+
+        quoted_kid = urllib.parse.quote(kid, safe="")
+        url = f"{self._base}/v2/keys/{quoted_kid}"
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": _resolver_user_agent("+revocation-resolver")},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                if resp.status != 200:
+                    return None
+                payload = json.loads(resp.read())
+                if not isinstance(payload, dict):
+                    return None
+                if payload.get("revoked") is True:
+                    return True
+                status = str(payload.get("status", "")).strip().lower()
+                if status in ("revoked", "rotated", "disabled"):
+                    return True
+                return False
+        except urllib.error.HTTPError as exc:
+            if exc.code == 410:
+                return True
+            return None
         except Exception:
             return None

@@ -92,7 +92,7 @@ def test_a_served_gateway_boots_held_until_a_commission_clear(monkeypatch, tmp_p
         {"token": PENDANT, "role": "supervisor", "caller": "pendant"},
         {"token": OPERATOR, "tier": "commission", "caller": "operator"},
     ]}))
-    app = _serve(monkeypatch, "--bearers", str(bearers))
+    app = _serve(monkeypatch, "--insecure-dev", "--bearers", str(bearers))
 
     def invoke(client):
         return client.post("/v1/invoke", headers={"Authorization": "Bearer agent"}, json={

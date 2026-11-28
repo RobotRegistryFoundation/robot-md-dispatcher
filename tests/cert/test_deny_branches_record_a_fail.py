@@ -157,7 +157,7 @@ class TestConfidenceAndHitlDenies:
         ok, _ = check_hitl(
             {"msg_id": "a4", "scope": "MANIPULATE",
              "delegation_chain": [{"scope": "MANIPULATE", "human_subject": "operator-badge"}]},
-            HiTLPolicy(),
+            HiTLPolicy(allow_unsigned_delegation=True),
         )
         assert ok is True
         assert _outcomes("RC-004") == ["pass"]

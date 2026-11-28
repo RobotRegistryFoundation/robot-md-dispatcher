@@ -97,8 +97,19 @@ def test_rc_004_wiring_missing_chain_returns_403():
     assert r.json()["detail"]["deny"] == "hitl_required"
 
 
-def test_rc_004_wiring_with_chain_passes():
+def test_rc_004_wiring_unsigned_chain_returns_403_by_default():
     client = _client(hitl_policy=HiTLPolicy())
+    r = client.post(
+        "/v1/invoke",
+        headers={"Authorization": "Bearer actuate-token"},
+        json=_envelope(),
+    )
+    assert r.status_code == 403
+    assert r.json()["detail"]["deny"] == "hitl_required"
+
+
+def test_rc_004_wiring_with_chain_passes():
+    client = _client(hitl_policy=HiTLPolicy(allow_unsigned_delegation=True))
     r = client.post(
         "/v1/invoke",
         headers={"Authorization": "Bearer actuate-token"},
