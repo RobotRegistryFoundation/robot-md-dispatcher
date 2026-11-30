@@ -288,6 +288,7 @@ def make_app(
     clock: Callable[[], float] | None = None,
     stops_at_start: str | None = None,
     on_shutdown: Callable[[str | None], object] | None = None,
+    motion_precheck: Callable[[], tuple[bool, str]] | None = None,
 ) -> FastAPI:
     # stops_at_start: why every declared stop must be sent as the app is
     # built, or None to send none. `serve` passes the reason unless the
@@ -2118,6 +2119,17 @@ def make_app(
         unconfirmed = _unconfirmed.get(id(target_actuator))
         if unconfirmed is not None and moves:
             _deny("stop_unconfirmed", unconfirmed, **common)
+        # MOTION PRECHECK (precheck.py): an operator-chosen command, such as a
+        # cell's change records, must say yes before anything moves. Only a
+        # request that moves is asked; a declared stop never reaches this line.
+        # Whatever goes wrong in the check refuses the motion.
+        if motion_precheck is not None and moves:
+            try:
+                pre_ok, pre_reason = motion_precheck()
+            except Exception as exc:  # noqa: BLE001 - fail closed, never a 500
+                pre_ok, pre_reason = False, f"precheck failed: {type(exc).__name__}"
+            if not pre_ok:
+                _deny("motion_precheck", pre_reason, **common)
 
         # CHECK THE STATE AGAIN (finding 7). The gates above can take seconds
         # (a key fetched from the registry on a cold cache), and a trip in that

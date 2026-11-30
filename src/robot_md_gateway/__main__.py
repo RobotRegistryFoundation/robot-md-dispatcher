@@ -48,6 +48,32 @@ def _hitl_from_manifest_from_env() -> bool:
     return os.environ.get("ROBOT_MD_HITL_FROM_MANIFEST", "").strip().lower() in _TRUTHY
 
 
+def _motion_precheck_from_env():
+    """Read ROBOT_MD_MOTION_PRECHECK (a command line) and ROBOT_MD_MOTION_PRECHECK_TTL_S.
+
+    Unset or blank: no precheck (None). Set: every request that moves runs the
+    command first and is refused unless it exits 0 (precheck.py). The TTL is
+    how long an answer is reused; unparseable or negative falls back to 2 s.
+    A command that cannot be split (an unclosed quote) refuses to boot: an
+    operator who asked for a precheck must not get a gateway without one.
+    """
+    from .precheck import CommandPrecheck
+
+    command = os.environ.get("ROBOT_MD_MOTION_PRECHECK", "").strip()
+    if not command:
+        return None
+    try:
+        ttl = float(os.environ.get("ROBOT_MD_MOTION_PRECHECK_TTL_S", "2"))
+        if ttl < 0 or ttl != ttl:
+            ttl = 2.0
+    except ValueError:
+        ttl = 2.0
+    try:
+        return CommandPrecheck.from_string(command, ttl_s=ttl)
+    except ValueError as exc:
+        raise SystemExit(f"ROBOT_MD_MOTION_PRECHECK could not be read: {exc}") from None
+
+
 def _require_rrn_binding_from_env() -> bool:
     """Read ROBOT_MD_REQUIRE_RRN_BINDING from env. Defaults to False.
 
@@ -458,6 +484,12 @@ def main() -> None:
             hitl_from_manifest = _hitl_from_manifest_from_env()
             require_rrn_binding = _require_rrn_binding_from_env()
             pinned_manifest_path = _pinned_manifest_from_env()
+            motion_precheck = _motion_precheck_from_env()
+            if motion_precheck is not None:
+                logging.getLogger("robot_md_gateway.precheck").info(
+                    "motion precheck on: %s (answer reused for %g s); a request that "
+                    "moves is refused unless it exits 0", " ".join(motion_precheck.argv),
+                    motion_precheck.ttl_s)
             # In-memory audit chain so executed invokes are recorded (and /v1/audit/last
             # works). Restart-wiped by design; persistence is out of scope here.
             audit_chain = AuditChain()
@@ -544,6 +576,7 @@ def main() -> None:
                     attestation_export_file=attestation_export_file,
                     stops_at_start=unclean,
                     on_shutdown=_at_shutdown,
+                    motion_precheck=motion_precheck,
                 )
             else:
                 actuator_section = (
@@ -576,6 +609,7 @@ def main() -> None:
                     attestation_export_file=attestation_export_file,
                     stops_at_start=unclean,
                     on_shutdown=_at_shutdown,
+                    motion_precheck=motion_precheck,
                 )
 
         uvicorn.run(fastapi_app, host=args.host, port=args.port)
