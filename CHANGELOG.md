@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Motion precheck.** `ROBOT_MD_MOTION_PRECHECK` names a command the gateway
+  runs before any request that moves (its tool is in the target actuator's
+  `motion_capabilities`). Exit 0 lets the request go on to dispatch; anything
+  else refuses it with a signed 403, `deny: motion_precheck`, carrying the
+  command's reason (a JSON `reason` field, or its first line of output). A
+  command that cannot start, times out (5 s) or crashes refuses: it fails
+  closed. A declared stop never runs it and is never held up by it; a request
+  that does not move never runs it either. The answer is reused for
+  `ROBOT_MD_MOTION_PRECHECK_TTL_S` seconds (default 2). An unreadable command
+  (an unclosed quote) refuses to boot. Example:
+  `ROBOT_MD_MOTION_PRECHECK="robot-gate change status --dir /opt/robot-gate/cell --json"`
+  holds motion while a cell has an unrecorded change, a change waiting for a
+  person, or a blocked one.
+
 ## [0.5.0a10] - 2026-11-14
 
 ### Security
