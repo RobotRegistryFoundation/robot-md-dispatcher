@@ -82,13 +82,30 @@ def _refusals(monkeypatch, message: str) -> threading.Event:
 
 def _fill():
     """Fill the socket's queue, as a PID 1 that has stopped reading it would
-    leave it (net.unix.max_dgram_qlen, 10 by default)."""
-    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
-        sender.setblocking(False)
-        sender.connect(os.environ["NOTIFY_SOCKET"])
-        with contextlib.suppress(BlockingIOError):
-            for _ in range(100_000):
-                sender.send(b"X=1")
+    leave it (net.unix.max_dgram_qlen, 10 on some systems, 512 on others).
+
+    One sender can run out of its own send buffer before the receiver's queue
+    is full (with max_dgram_qlen 512, after about 270 small datagrams), and a
+    fresh socket could then still send. So keep filling from fresh senders
+    until a fresh one is refused: that is a queue a new notify() cannot use."""
+    senders = []
+    try:
+        for _ in range(1_000):
+            sender = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            senders.append(sender)
+            sender.setblocking(False)
+            sender.connect(os.environ["NOTIFY_SOCKET"])
+            sent = 0
+            with contextlib.suppress(BlockingIOError):
+                for _ in range(100_000):
+                    sender.send(b"X=1")
+                    sent += 1
+            if sent == 0:
+                return
+        raise AssertionError("could not fill the notify socket's queue")
+    finally:
+        for sender in senders:
+            sender.close()
 
 
 # --- the protocol ------------------------------------------------------------

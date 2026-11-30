@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.5.0a11] - 2026-11-30
+
+0.5.0a10 was merged but never published to PyPI, so this is the first
+release on PyPI that carries its systemd watchdog and restart changes (see
+0.5.0a10 below) as well as the motion precheck.
+
+### Fixed
+
+- **The two systemd watchdog tests that check a full notify queue now fill
+  it.** The test helper filled the queue from one socket, which runs out of
+  its own send buffer (about 270 small datagrams) before a queue sized by
+  `net.unix.max_dgram_qlen` 512 is full, so a fresh socket could still send
+  and the tests failed on such machines. It now keeps filling from fresh
+  sockets until a fresh one is refused. The gateway's code did not change;
+  the test still fails against a blocking send.
+
 ### Added
 
 - **Motion precheck.** `ROBOT_MD_MOTION_PRECHECK` names a command the gateway
