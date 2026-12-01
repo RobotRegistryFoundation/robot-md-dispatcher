@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
-from rcan.audit_bundle import canonical_json
+from robot_md_gateway.canonical import canonical_json
 
 from ..manifest_provenance import RRFResolver
 from . import report as cert_report
