@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [0.5.0a12] - 2026-11-30
+
+### Changed
+
+- **Canonical JSON in Rust where graft-core is installed.** Everything the
+  gateway hashes or signs (audit chain, envelopes, attestations, the manifest
+  hash) now goes through `robot_md_gateway.canonical`, which uses graft-core's
+  RFC 8785 implementation and falls back to `rcan.encoding.canonical_json`
+  for anything Rust does not reproduce exactly: a dict key that is not a
+  `str` (rcan refuses it; `json.dumps` would accept it), or a value Rust
+  refuses, such as an integer beyond 2**53. rcan stays the reference: same
+  bytes, same errors. About 2x faster per call; on a Raspberry Pi 5 a move
+  through the gateway goes from about 2.36 to 2.30 ms in-process.
+  `ROBOT_MD_RUST_CANONICAL=0` turns it off.
+- graft-core is a dependency on Linux (x86_64, aarch64) and macOS (x86_64,
+  arm64) with Python 3.11 or later; elsewhere rcan's encoder does the work.
+- Tests: `tests/test_canonical_rust.py` checks byte equality with rcan on
+  3,000 random records and the same bytes or error on edge cases.
+
 ## [0.5.0a11] - 2026-11-30
 
 0.5.0a10 was merged but never published to PyPI, so this is the first

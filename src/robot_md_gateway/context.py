@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from rcan.audit_bundle import canonical_json
+from robot_md_gateway.canonical import canonical_json
 
 
 def config_hash_for(frontmatter: dict[str, Any]) -> str:

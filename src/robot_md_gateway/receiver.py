@@ -48,7 +48,7 @@ import anyio
 import yaml
 from fastapi import Body, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, ValidationError
-from rcan.audit_bundle import canonical_json
+from robot_md_gateway.canonical import canonical_json
 
 from . import sd_notify
 from .actuator import Actuator, ActuatorOutcome, NoOpActuator

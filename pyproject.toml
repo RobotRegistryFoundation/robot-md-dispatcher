@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "robot-md-gateway"
-version = "0.5.0a11"
+version = "0.5.0a12"
 description = "Enforcement gateway for the OpenCastor stack — receives signed RCAN action envelopes, verifies manifest provenance, applies tier policy + tool allowlist, dispatches to drivers. Designed to be the only path between agent intent and an actuator; that holds only when the deployment enforces it."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -32,6 +32,9 @@ dependencies = [
     "pydantic>=2.6",
     "rcan>=3.4.0",
     "jsonschema>=4.0",
+    # Rust RFC 8785 for what the gateway hashes and signs (robot_md_gateway.canonical),
+    # where graft-core ships a prebuilt wheel. Elsewhere rcan's encoder does it, same bytes.
+    "graft-core>=0.2.0; python_version >= '3.11' and ((sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')) or (sys_platform == 'darwin' and (platform_machine == 'x86_64' or platform_machine == 'arm64')))",
 ]
 # NOTE: `robot-md` is intentionally NOT a hard runtime dependency. The gateway
 # core (serve / verify / sign / actuate) never imports it; it is used ONLY by the

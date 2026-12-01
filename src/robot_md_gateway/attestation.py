@@ -18,7 +18,7 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from rcan.audit_bundle import canonical_json
+from robot_md_gateway.canonical import canonical_json
 
 from .actuator import ActuatorOutcome
 
