@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Changed (breaking for gateways that set none of the flags)
+
+- **`serve` is hardened by default.** New `--profile hardened|compat`
+  (`ROBOT_MD_GATEWAY_PROFILE`), default `hardened`: envelope signatures,
+  manifest HiTL gates and signed AUTHORIZE approvals are on unless set to `0`.
+  `compat` is the 0.5.0a14 behaviour. An unknown profile refuses to boot; an
+  unreadable flag value keeps the profile's default. The gateway logs the
+  profile at boot and warns for each hardened check that is off. RRN binding
+  stays opt-in. Migration: README "Profiles". This is the fail-closed half of
+  the closed #40, with the opt-out it lacked.
+
 ## [0.5.0a14] - 2026-12-02
 
 ### Added

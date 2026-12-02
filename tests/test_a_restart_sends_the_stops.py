@@ -131,7 +131,8 @@ def test_a_restart_after_a_watchdog_kill_sends_the_stops_and_a_clean_one_does_no
     env.update(DEVICE_FILE=str(device), DEVICE_LOG=str(device_log), PORT=str(port),
                BEARERS=str(bearers), NOTIFY_SOCKET=systemd.address,
                WATCHDOG_USEC=str(int(WATCHDOG_S * 1_000_000)), STATE_DIRECTORY=str(state),
-               ROBOT_MD_TOOL_ALLOWLIST="base.go,base.stop", PYTHONUNBUFFERED="1")
+               ROBOT_MD_TOOL_ALLOWLIST="base.go,base.stop", PYTHONUNBUFFERED="1",
+               ROBOT_MD_GATEWAY_PROFILE="compat")  # its commands are unsigned
     env.pop("WATCHDOG_PID", None)
     processes: list[subprocess.Popen] = []
 

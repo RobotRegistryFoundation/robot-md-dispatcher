@@ -260,6 +260,7 @@ def test_serve_reads_the_authorize_settings(monkeypatch, env, want):
 
     monkeypatch.delenv("ROBOT_MD_HITL_REQUIRE_AUTHORIZE", raising=False)
     monkeypatch.delenv("ROBOT_MD_HITL_AUTHORIZE_MAX_AGE_S", raising=False)
+    monkeypatch.setenv("ROBOT_MD_GATEWAY_PROFILE", "compat")
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     assert _hitl_authorize_from_env() == want
