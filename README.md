@@ -44,7 +44,7 @@ plaintext goals, never SDK sessions. Every envelope is checked for:
 1. **Manifest provenance** — the ROBOT.md being actuated against has a verified signature from a key registered to this robot's RRN at RRF.
 2. **Tier + RBAC** — the caller's bearer token resolves to a tier authorized for this scope.
 3. **Tool allowlist** — the requested tool is in the operator's policy (default-deny on unknown). A tool the actuator declares as motion (`motion_capabilities`) must also be invoked under an actuation scope (`MANIPULATE`, `NAVIGATE`, `ACTUATE`, `EXECUTE`, `COMMISSION`, in any case): the same motion relabelled `OBSERVE` is refused, because the tier, confidence and HiTL gates key off that caller-written field. For a motion tool those gates also apply the strictest motion scope's rule (HiTL on any of MANIPULATE, NAVIGATE, ACTUATE, EXECUTE covers all four), so relabelling among them buys nothing.
-4. **Confidence + HiTL gates** *(Phase 4 — Plan 6)* — model-asserted confidence above threshold; human-in-the-loop approval if scope demands it.
+4. **Confidence + HiTL gates** *(Phase 4 — Plan 6)* — model-asserted confidence above threshold; human-in-the-loop approval if scope demands it. The approval is a signed RCAN AUTHORIZE (§16.4; see [HiTL approvals](#hitl-approvals-rcan-authorize)), or, until `ROBOT_MD_HITL_REQUIRE_AUTHORIZE=1`, the older unsigned `delegation_chain`.
 5. **Replay protection + freshness** *(Plan 6; freshness v0.5.0a7)*: the envelope's `msg_id` is checked against a bounded FIFO window of ids already seen (oldest evicted first), and when the envelope carries a `timestamp_ms` it must fall inside a configurable window, by default 300 seconds either side of the gateway's clock. An envelope that carries no `timestamp_ms` is not freshness-checked unless `ROBOT_MD_REQUIRE_ENVELOPE_TIMESTAMP` is on: the iOS client signs the field into its pre-image, older CLI signers do not send it at all, and refusing them all would be a silent break. The window is bounded, so this limits how long a captured envelope stays useful; it is not a permanent ledger of every id ever seen.
 6. **ESTOP precedence** *(Plan 6)* — physical or operator stop signal preempts any pending action. A declared stop sent through `/v1/invoke` by a bearer the gateway knows runs on worker threads of its own (`STOP_LANES`), so it does not wait behind other requests for a thread. It holds its lane only for its checks and the actuator's answer; its records and its response go to lanes of their own, so storage that stops answering holds back no other stop. Only such a request gets a lane: one that merely names a stop tool, for an actuator that does not declare it or with no known bearer, shares the default pool, so it cannot hold the lanes; whether it then preempts a motion in progress is up to the actuator (so-arm101-actuator latches first and ends a paced move at its next setpoint). A flood of requests that saturates the gateway's CPU still delays it, because CPU and the GIL are shared by every thread (the stop latched 4.7 s after it was sent under 200 looping clients on two cores, in simulation; 0.05 s with no other traffic): the software stop is not the physical e-stop. A declared stop (a tool the actuator that receives it declares in `stop_capabilities`) takes a path of its own. It passes in every gateway state, `safe_stop` and `estop_active` included, which refuse everything else. It is judged as `SAFETY` whatever scope the envelope carries. It is never refused for its signature, freshness, revocation or replay (a replayed stop is processed and recorded as `REPLAY_DETECTED`), and the key registry is never consulted for it. That departs from rcan-spec's replay-prevention page, which rejects an ESTOP more than 10 s old (`src/pages/docs/replay-prevention.astro:70`), and follows its safety and offline pages, which accept an ESTOP always (`safety.astro:351`, `offline.astro:47`). The spec contradicts itself there ([RobotRegistryFoundation/rcan-spec#240](https://github.com/RobotRegistryFoundation/rcan-spec/issues/240)). The gateway takes the side that never refuses a stop: a stale or replayed stop can only stop the robot, and replaying one needs a bearer that could send a fresh stop anyway. The actuator gets the pinned manifest, or none, never the one the request names, and confidence and HiTL do not apply. It is sent to the actuator before it is recorded (see [Record before dispatch](#record-before-dispatch-and-record-again-after)). A stop still needs a bearer the gateway knows (any tier), the operator's allowlist and the operator's per-tool tiers (see [Heartbeat and safe-stop](#heartbeat-and-safe-stop-sf-002)).
 
@@ -732,3 +732,36 @@ The test suite mocks external SDK boundaries via Protocol shims, so `pytest` run
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
+
+## HiTL approvals (RCAN AUTHORIZE)
+
+A HiTL-gated INVOKE (`safety.hitl_gates`, with `ROBOT_MD_HITL_FROM_MANIFEST=1`)
+can carry a human's approval in its `authorization` member: an RCAN AUTHORIZE
+(MessageType 45, rcan-spec §16.4) signed under RCAN message-signing v1
+(ML-DSA-65 + Ed25519), with `pq_signing_pub` included. The gateway accepts it
+only if:
+
+- `decision` is `APPROVE` (`REJECT` is a deny), and `ruri` is the INVOKE's;
+- `thought_id` is `invoke-sha256:` + the SHA-256 of the RFC 8785 canonical JSON
+  of the INVOKE's `{msg_id, ruri, scope, tool_name, tool_args}`. One approval
+  names one command: change an argument and it no longer matches, and the
+  `msg_id` is replay-protected, so it is good once. A `hitl_required` deny
+  returns this value as `thought_id`, ready to approve;
+- `timestamp_ms` is at most `ROBOT_MD_HITL_AUTHORIZE_MAX_AGE_S` (default 300) old;
+- the signer is one of the signed manifest's approvers, pinned by full keys
+  (`pq_kid` alone is 32 bits and is not trusted as an identity), and
+  `principal_id` is that approver's:
+
+  ```yaml
+  safety:
+    hitl_approvers:
+      - principal_id: craig
+        ed25519_pub: <base64 raw 32-byte key>
+        pq_pub_sha256: <hex SHA-256 of the raw ML-DSA-65 public key>
+  ```
+
+An AUTHORIZE that is present and fails is a deny; it never falls back to the
+`delegation_chain`. `ROBOT_MD_HITL_REQUIRE_AUTHORIZE=1` refuses the unsigned
+chain altogether. `robot-md approver init`, `robot-md authorize` and
+`robot-md invoke --authorization` produce and send these.
+

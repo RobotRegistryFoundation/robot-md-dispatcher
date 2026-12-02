@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Signed HiTL approvals (RCAN AUTHORIZE, §16.4).** A gated INVOKE passes with
+  an `authorization` member holding an AUTHORIZE signed under RCAN
+  message-signing v1 by one of the manifest's `safety.hitl_approvers`, whose
+  `thought_id` names that exact INVOKE (`invoke-sha256:` over msg_id, ruri,
+  scope, tool_name, tool_args). A `hitl_required` deny now returns the
+  `thought_id` to approve. `ROBOT_MD_HITL_REQUIRE_AUTHORIZE=1` makes it the only
+  way through (off by default for now; the unsigned `delegation_chain` still
+  passes when off). `ROBOT_MD_HITL_AUTHORIZE_MAX_AGE_S` (default 300) bounds an
+  approval's age. A present-but-invalid AUTHORIZE never falls back to the chain.
+
 ## [0.5.0a13] - 2026-12-02
 
 ### Changed (breaking for signed manifests)

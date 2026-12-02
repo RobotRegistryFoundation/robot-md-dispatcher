@@ -48,6 +48,31 @@ def _hitl_from_manifest_from_env() -> bool:
     return os.environ.get("ROBOT_MD_HITL_FROM_MANIFEST", "").strip().lower() in _TRUTHY
 
 
+def _hitl_authorize_from_env() -> tuple[bool, float | None]:
+    """Read ROBOT_MD_HITL_REQUIRE_AUTHORIZE (default off) and
+    ROBOT_MD_HITL_AUTHORIZE_MAX_AGE_S (default 300).
+
+    Off: a HiTL-gated INVOKE passes with a signed RCAN AUTHORIZE or the older
+    unsigned delegation_chain. On: only a signed AUTHORIZE from one of the
+    manifest's safety.hitl_approvers. A max age that is not a positive number
+    falls back to the default.
+    """
+    require = os.environ.get("ROBOT_MD_HITL_REQUIRE_AUTHORIZE", "").strip().lower() in _TRUTHY
+    raw = os.environ.get("ROBOT_MD_HITL_AUTHORIZE_MAX_AGE_S", "").strip()
+    max_age: float | None = None
+    if raw:
+        try:
+            parsed = float(raw)
+        except ValueError:
+            parsed = -1.0
+        if 0 < parsed < float("inf"):
+            max_age = parsed
+        else:
+            logging.getLogger(__name__).warning(
+                "ROBOT_MD_HITL_AUTHORIZE_MAX_AGE_S=%r is not a positive number; using 300", raw)
+    return require, max_age
+
+
 def _motion_precheck_from_env():
     """Read ROBOT_MD_MOTION_PRECHECK (a command line) and ROBOT_MD_MOTION_PRECHECK_TTL_S.
 
@@ -482,6 +507,7 @@ def main() -> None:
             require_envelope_signature = _require_envelope_signature_from_env()
             freshness_policy = _freshness_policy_from_env()
             hitl_from_manifest = _hitl_from_manifest_from_env()
+            hitl_require_authorize, hitl_authorize_max_age_s = _hitl_authorize_from_env()
             require_rrn_binding = _require_rrn_binding_from_env()
             pinned_manifest_path = _pinned_manifest_from_env()
             motion_precheck = _motion_precheck_from_env()
@@ -565,6 +591,8 @@ def main() -> None:
                     require_envelope_signature=require_envelope_signature,
                     freshness_policy=freshness_policy,
                     hitl_from_manifest=hitl_from_manifest,
+                    hitl_require_authorize=hitl_require_authorize,
+                    hitl_authorize_max_age_s=hitl_authorize_max_age_s,
                     require_rrn_binding=require_rrn_binding,
                     pinned_manifest_path=pinned_manifest_path,
                     audit_chain=audit_chain,
@@ -598,6 +626,8 @@ def main() -> None:
                     require_envelope_signature=require_envelope_signature,
                     freshness_policy=freshness_policy,
                     hitl_from_manifest=hitl_from_manifest,
+                    hitl_require_authorize=hitl_require_authorize,
+                    hitl_authorize_max_age_s=hitl_authorize_max_age_s,
                     require_rrn_binding=require_rrn_binding,
                     pinned_manifest_path=pinned_manifest_path,
                     audit_chain=audit_chain,

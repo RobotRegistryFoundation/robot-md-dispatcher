@@ -146,7 +146,22 @@ class HiTLPolicy:
         return cls(required_for_scopes=frozenset(scopes))
 
 
-def check_hitl(envelope: dict, policy: HiTLPolicy, *, motion: bool = False) -> tuple[bool, str]:
+def check_hitl(
+    envelope: dict,
+    policy: HiTLPolicy,
+    *,
+    motion: bool = False,
+    approvers: tuple = (),
+    require_authorize: bool = False,
+    now_ms: int | None = None,
+    authorize_max_age_s: float | None = None,
+) -> tuple[bool, str]:
+    """RC-004. A gated INVOKE passes with a signed RCAN AUTHORIZE in its
+    ``authorization`` member (see :mod:`.authorize`), or, unless
+    ``require_authorize``, with the older unsigned ``delegation_chain``. An
+    AUTHORIZE that is present and fails is a deny: it never falls back."""
+    from .authorize import DEFAULT_MAX_AGE_S, invoke_thought_id, verify_authorize
+
     scope = envelope.get("scope", "")
     if not policy.requires(scope, motion=motion):
         cert_report.record_property(
@@ -155,6 +170,45 @@ def check_hitl(envelope: dict, policy: HiTLPolicy, *, motion: bool = False) -> t
             evidence={"msg_id": envelope.get("msg_id"), "scope": scope, "outcome": "not required"},
         )
         return True, "ok (not required)"
+    authorization = envelope.get("authorization")
+    if authorization is not None:
+        import time
+
+        result = verify_authorize(
+            authorization,
+            envelope=envelope,
+            approvers=tuple(approvers),
+            now_ms=now_ms if now_ms is not None else int(time.time() * 1000),
+            max_age_s=authorize_max_age_s if authorize_max_age_s is not None else DEFAULT_MAX_AGE_S,
+        )
+        if not result.accepted:
+            cert_report.record_property(
+                property_id="RC-004",
+                outcome="fail",
+                evidence={"msg_id": envelope.get("msg_id"), "scope": scope,
+                          "outcome": f"denied (AUTHORIZE: {result.reason})"},
+            )
+            return False, f"AUTHORIZE: {result.reason}"
+        cert_report.record_property(
+            property_id="RC-004",
+            outcome="pass",
+            evidence={"msg_id": envelope.get("msg_id"), "scope": scope,
+                      "human": result.principal_id,
+                      "authorize_message_id": result.message_id,
+                      "outcome": "allowed (signed AUTHORIZE)"},
+        )
+        return True, "ok (signed AUTHORIZE)"
+    if require_authorize:
+        cert_report.record_property(
+            property_id="RC-004",
+            outcome="fail",
+            evidence={"msg_id": envelope.get("msg_id"), "scope": scope,
+                      "outcome": "denied (no signed AUTHORIZE)"},
+        )
+        return False, (
+            f"scope {scope} requires a signed RCAN AUTHORIZE (§16.4) in `authorization`, "
+            f"with thought_id {invoke_thought_id(envelope)}"
+        )
     chain = envelope.get("delegation_chain", [])
     if not isinstance(chain, list) or not chain:
         cert_report.record_property(
