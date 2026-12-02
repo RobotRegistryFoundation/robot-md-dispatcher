@@ -73,6 +73,7 @@ from .cert.envelope import (
     sign_envelope,
     verify_envelope,
 )
+from .cert.authorize import approvers_from_manifest, invoke_thought_id
 from .cert.gates import ConfidencePolicy, HiTLPolicy, check_confidence, check_hitl
 from .cert.policy import (
     ToolAllowlist,
@@ -273,6 +274,8 @@ def make_app(
     confidence_policy: ConfidencePolicy | None = None,
     hitl_policy: HiTLPolicy | None = None,
     hitl_from_manifest: bool = False,
+    hitl_require_authorize: bool = False,
+    hitl_authorize_max_age_s: float | None = None,
     require_rrn_binding: bool = False,
     pinned_manifest_path: Path | None = None,
     safety_monitor: SafetyMonitor | None = None,
@@ -2026,7 +2029,27 @@ def make_app(
                 _attach_signature(detail, signed, marker)
                 raise HTTPException(status_code=403, detail=detail) from None
         if effective_hitl is not None:
-            ok, reason = check_hitl(envelope_dict, effective_hitl, motion=is_motion)
+            # The owner's declared approvers (safety.hitl_approvers) come from the
+            # same signed manifest whose provenance passed above.
+            try:
+                approvers = approvers_from_manifest(
+                    _manifest_frontmatter(envelope.manifest_path).get("safety"))
+            except ValueError as exc:
+                reason = f"the manifest's safety.hitl_approvers could not be read ({exc})"
+                signed, marker = _record(
+                    "deny", f"hitl_required: {reason}", manifest_result.kid,
+                    envelope.msg_id, envelope_dict=envelope_dict, ruri=envelope.ruri,
+                    rrn=manifest_rrn, started_at=started_at, caller=caller, tier=tier,
+                )
+                detail = {"deny": "hitl_required", "reason": reason}
+                _attach_signature(detail, signed, marker)
+                raise HTTPException(status_code=403, detail=detail) from None
+            ok, reason = check_hitl(
+                envelope_dict, effective_hitl, motion=is_motion,
+                approvers=approvers,
+                require_authorize=hitl_require_authorize,
+                authorize_max_age_s=hitl_authorize_max_age_s,
+            )
             if not ok:
                 signed, marker = _record(
                     "deny",
@@ -2036,7 +2059,10 @@ def make_app(
                     envelope_dict=envelope_dict, ruri=envelope.ruri,
                     rrn=manifest_rrn, started_at=started_at, caller=caller, tier=tier,
                 )
-                detail = {"deny": "hitl_required", "reason": reason}
+                # thought_id: what a client asks a human to approve (an RCAN
+                # AUTHORIZE carrying it; see cert.authorize).
+                detail = {"deny": "hitl_required", "reason": reason,
+                          "thought_id": invoke_thought_id(envelope_dict)}
                 _attach_signature(detail, signed, marker)
                 raise HTTPException(status_code=403, detail=detail)
 
