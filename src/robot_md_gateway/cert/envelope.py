@@ -37,12 +37,35 @@ class EnvelopeVerificationResult:
 
 
 def verify_envelope(envelope: dict, *, resolver: RRFResolver) -> EnvelopeVerificationResult:
+    if not isinstance(envelope, dict):
+        return EnvelopeVerificationResult(
+            accepted=False, kid=None, reason="envelope must be a mapping",
+        )
     sig = envelope.get("envelope_signature")
     if sig is None:
         return EnvelopeVerificationResult(
             accepted=False, kid=None, reason="no envelope_signature field",
         )
+    if not isinstance(sig, dict):
+        return EnvelopeVerificationResult(
+            accepted=False, kid=None, reason="envelope_signature must be a mapping",
+        )
     kid = sig.get("kid")
+    if not isinstance(kid, str) or not kid.strip():
+        return EnvelopeVerificationResult(
+            accepted=False, kid=None, reason="envelope_signature missing valid kid",
+        )
+    raw_sig = sig.get("sig")
+    if not isinstance(raw_sig, str) or not raw_sig:
+        return EnvelopeVerificationResult(
+            accepted=False, kid=kid, reason="envelope_signature missing sig",
+        )
+    try:
+        sig_bytes = base64.b64decode(raw_sig, validate=True)
+    except (ValueError, TypeError):
+        return EnvelopeVerificationResult(
+            accepted=False, kid=kid, reason="envelope_signature sig is not valid base64",
+        )
     pem = resolver.resolve_public_key_pem(kid)
     if pem is None:
         return EnvelopeVerificationResult(
@@ -50,7 +73,7 @@ def verify_envelope(envelope: dict, *, resolver: RRFResolver) -> EnvelopeVerific
         )
     try:
         pub = serialization.load_pem_public_key(pem)
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         return EnvelopeVerificationResult(
             accepted=False, kid=kid, reason=f"bad PEM: {exc}",
         )
@@ -60,10 +83,10 @@ def verify_envelope(envelope: dict, *, resolver: RRFResolver) -> EnvelopeVerific
         )
     try:
         pub.verify(
-            base64.b64decode(sig["sig"]),
+            sig_bytes,
             canonical_json(envelope, exclude="envelope_signature"),
         )
-    except InvalidSignature:
+    except (InvalidSignature, ValueError, TypeError):
         return EnvelopeVerificationResult(
             accepted=False, kid=kid, reason="signature did not verify",
         )
@@ -194,9 +217,17 @@ def check_freshness(
             evidence={"msg_id": msg_id, "outcome": f"denied ({MISSING_TIMESTAMP})"},
         )
         return False, f"{MISSING_TIMESTAMP}: envelope carries no timestamp_ms"
+    if isinstance(raw, bool):
+        cert_report.record_property(
+            property_id="RC-002",
+            outcome="fail",
+            evidence={"msg_id": msg_id, "timestamp_ms": raw,
+                      "outcome": "denied (timestamp_ms not an integer)"},
+        )
+        return False, f"{STALE_TIMESTAMP}: timestamp_ms {raw!r} is not an integer"
     try:
         ts_ms = int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         cert_report.record_property(
             property_id="RC-002",
             outcome="fail",

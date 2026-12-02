@@ -18,6 +18,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+#: Upper bound on in-memory PropertyRecords retained in `_GLOBAL_REPORT`.
+#: Prevents unbounded memory growth in long-running `serve` processes (under
+#: systemd `MemoryMax=1G`) while preserving plenty of history for CI/HIL cert
+#: report assembly.
+DEFAULT_MAX_REPORT_RECORDS = 10_000
+
 
 @dataclass
 class PropertyRecord:
@@ -33,6 +39,9 @@ class CertReport:
     sha: str
     schema_version: str = "0.1"
     properties: list[PropertyRecord] = field(default_factory=list)
+    max_records: int = DEFAULT_MAX_REPORT_RECORDS
+    #: Records dropped to stay under ``max_records``, so a report says it is partial.
+    dropped_records: int = 0
 
 
 _GLOBAL_REPORT: CertReport = CertReport(repo="robot-md-gateway", sha="HEAD")
@@ -66,6 +75,11 @@ def record_property(*, property_id: str, outcome: str, evidence: dict) -> None:
 
 
 def _record(*, property_id: str, outcome: str, evidence: dict) -> None:
+    cap = _GLOBAL_REPORT.max_records
+    if cap > 0 and len(_GLOBAL_REPORT.properties) >= cap:
+        overflow = len(_GLOBAL_REPORT.properties) - cap + 1
+        del _GLOBAL_REPORT.properties[:overflow]
+        _GLOBAL_REPORT.dropped_records += overflow
     _GLOBAL_REPORT.properties.append(PropertyRecord(
         property_id=property_id,
         outcome=outcome,
@@ -75,6 +89,14 @@ def _record(*, property_id: str, outcome: str, evidence: dict) -> None:
 
 
 def serialize(*, repo: str, sha: str) -> dict:
+    out = _serialize(repo=repo, sha=sha)
+    if _GLOBAL_REPORT.dropped_records:
+        # Only when records were dropped, so a full report's shape is unchanged.
+        out["dropped_records"] = _GLOBAL_REPORT.dropped_records
+    return out
+
+
+def _serialize(*, repo: str, sha: str) -> dict:
     return {
         "schema_version": _GLOBAL_REPORT.schema_version,
         "repo": repo,
@@ -99,3 +121,4 @@ def write(path: Path, *, repo: str, sha: str) -> None:
 def reset() -> None:
     """Test helper — clears the in-memory report."""
     _GLOBAL_REPORT.properties.clear()
+    _GLOBAL_REPORT.dropped_records = 0

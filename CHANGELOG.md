@@ -15,6 +15,26 @@
   that writes v2 footers before upgrading. `scripts/rrf_preflight.py` checks
   v2 the same way and reports `manifest-signature-legacy`.
 
+### Fixed (input hardening, from #40)
+
+- Malformed envelopes get a signed, audited 403 instead of a 500: a
+  non-mapping envelope or `envelope_signature`, a missing kid or sig, invalid
+  base64, `timestamp_ms` that is a boolean or overflows, a null payload, a
+  non-numeric/NaN/Inf `inference_confidence`, a `delegation_chain` that is not
+  a list of mappings, a non-mapping `hitl_gates` entry, and a revocation
+  resolver that raises.
+- `RRFResolverFromEnv` validates the kid before putting it in the URL
+  (rejects `/`, `..`, `?`, `#`, whitespace) and URL-quotes it. Its key cache
+  is bounded (1024 kids). Keys are still cached for the process's lifetime;
+  `ROBOT_MD_KEY_CACHE_TTL_S` makes it re-fetch after that many seconds.
+- The in-memory cert report keeps at most 10,000 records; when it drops older
+  ones the serialized report carries `dropped_records`.
+- The FastAPI app reports the package version instead of `0.4.0a1`.
+
+Not changed: `serve`'s defaults and HiTL approval rules. The fail-closed
+defaults and signed HiTL approvals from #40 wait for a client that signs
+approvals.
+
 ## [0.5.0a12] - 2026-11-30
 
 ### Changed
