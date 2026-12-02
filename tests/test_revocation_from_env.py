@@ -26,7 +26,7 @@ ANSWERS: dict[str, tuple[int, object]] = {
 class _Registry(BaseHTTPRequestHandler):
     seen: list[str] = []
 
-    def do_GET(self):  # noqa: N802
+    def do_GET(self):
         kid = self.path.rsplit("/", 1)[-1]
         _Registry.seen.append(self.headers.get("User-Agent", ""))
         code, body = ANSWERS.get(kid, (404, {}))
