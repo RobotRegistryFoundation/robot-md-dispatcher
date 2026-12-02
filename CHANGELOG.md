@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.0a14] - 2026-12-02
+
 ### Added
 
 - **Signed HiTL approvals (RCAN AUTHORIZE, §16.4).** A gated INVOKE passes with
