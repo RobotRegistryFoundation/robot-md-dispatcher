@@ -83,8 +83,9 @@ def _raw_b64(priv) -> str:
 
 
 def signed_manifest(priv, kid: str, body: str = BODY, signed_body: str | None = None) -> bytes:
-    sig = base64.b64encode(priv.sign((signed_body or body).encode())).decode()
-    return (body + f"\n<!-- ROBOT-MD-SIG kid={kid} sig={sig} -->\n").encode()
+    pre = b"robot-md/manifest-signature/v2\n" + (signed_body or body).encode()
+    sig = base64.b64encode(priv.sign(pre)).decode()
+    return (body + f"\n<!-- ROBOT-MD-SIG v=2 kid={kid} sig={sig} -->\n").encode()
 
 
 def signed_outcome(priv, kid: str, ended: int) -> dict:

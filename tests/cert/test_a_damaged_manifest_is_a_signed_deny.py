@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from robot_md_gateway.actuator import NoOpActuator
 from robot_md_gateway.cert.audit import AuditChain
 from robot_md_gateway.cert.policy import ToolAllowlist
-from robot_md_gateway.manifest_provenance import verify_manifest
+from robot_md_gateway.manifest_provenance import MANIFEST_SIG_CONTEXT, verify_manifest
 from robot_md_gateway.receiver import make_app
 
 KID = "test-damaged-manifest"
@@ -36,9 +36,9 @@ class _Resolver:
 
 def _signed(tmp_path: Path, frontmatter: str) -> Path:
     body = f"---\n{frontmatter}\n---\n\n# testbot\n"
-    sig = base64.b64encode(PRIV.sign(body.encode())).decode()
+    sig = base64.b64encode(PRIV.sign(MANIFEST_SIG_CONTEXT + body.encode())).decode()
     path = tmp_path / "ROBOT.md"
-    path.write_text(body + f"\n<!-- ROBOT-MD-SIG kid={KID} sig={sig} -->\n")
+    path.write_text(body + f"\n<!-- ROBOT-MD-SIG v=2 kid={KID} sig={sig} -->\n")
     return path
 
 
@@ -81,7 +81,7 @@ def test_frontmatter_of_the_wrong_shape_is_not_a_500(tmp_path, frontmatter):
 def test_a_signature_that_is_not_base64_is_a_signed_deny(tmp_path):
     path = tmp_path / "ROBOT.md"
     path.write_text("---\nrrn: RRN-1\n---\n\n# x\n"
-                    f"\n<!-- ROBOT-MD-SIG kid={KID} sig=abc -->\n")
+                    f"\n<!-- ROBOT-MD-SIG v=2 kid={KID} sig=abc -->\n")
     assert verify_manifest(path, resolver=_Resolver()).reason == "signature is not valid base64"
     app, chain = _app()
     response = _invoke(app, path)
