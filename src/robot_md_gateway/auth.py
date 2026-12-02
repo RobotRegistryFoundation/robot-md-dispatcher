@@ -374,3 +374,70 @@ class RRFResolverFromEnv:
         except Exception:
             return None
 
+
+
+class RRFRevocationResolverFromEnv:
+    """Asks the registry whether a kid may still be trusted: ``GET /v2/keys/<kid>``.
+
+    The registry answers 200 with ``status: "active"`` for a key in force, 410
+    for a revoked one, 404 for one it does not hold or whose validity window
+    has passed, 502 when it cannot tell. Only the first is "not revoked":
+
+    - 200, ``status`` "active" (or absent, as older registries and the local
+      stub send) -> False
+    - 410, or 200 with ``status`` "revoked" -> True
+    - 404, 5xx, any other status, a timeout, a body that is not an object, an
+      invalid kid -> None, which the gateway treats as "could not check" and
+      refuses (fail closed).
+
+    Turned on by ``ROBOT_MD_CHECK_REVOCATION=1``. Base URL:
+    ``ROBOT_MD_REVOCATION_URL``, else ``OPENCASTOR_OPS_RRF_URL``, else the
+    public registry. An offline robot with this on refuses every signed
+    command, by design; leave it off there.
+    """
+
+    def __init__(self, base_url: str, *, timeout_s: float = 5.0) -> None:
+        self._base = base_url.rstrip("/")
+        self._timeout_s = timeout_s
+
+    @classmethod
+    def from_env(cls) -> RRFRevocationResolverFromEnv | None:
+        if os.environ.get("ROBOT_MD_CHECK_REVOCATION", "").strip().lower() not in (
+                "1", "true", "yes", "on"):
+            return None
+        base = (os.environ.get("ROBOT_MD_REVOCATION_URL", "").strip()
+                or os.environ.get("OPENCASTOR_OPS_RRF_URL", "").strip()
+                or "https://robotregistryfoundation.org")
+        return cls(base)
+
+    @property
+    def base_url(self) -> str:
+        return self._base
+
+    def is_revoked(self, kid: str) -> bool | None:
+        if not is_valid_kid(kid):
+            return None
+        import json
+        import urllib.error
+        import urllib.request
+
+        url = f"{self._base}/v2/keys/{_url_quote(kid, safe='')}"
+        req = urllib.request.Request(
+            url, headers={"User-Agent": _resolver_user_agent("+revocation")})
+        try:
+            with urllib.request.urlopen(req, timeout=self._timeout_s) as resp:
+                if resp.status != 200:
+                    return None
+                payload = json.loads(resp.read())
+        except urllib.error.HTTPError as exc:
+            return True if exc.code == 410 else None
+        except Exception:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        status = payload.get("status")
+        if status is None or status == "active":
+            return False
+        if status == "revoked":
+            return True
+        return None
