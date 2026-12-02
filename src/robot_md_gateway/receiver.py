@@ -50,7 +50,7 @@ from fastapi import Body, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field, ValidationError
 from robot_md_gateway.canonical import canonical_json
 
-from . import sd_notify
+from . import __version__, sd_notify
 from .actuator import Actuator, ActuatorOutcome, NoOpActuator
 from .attestation import (
     SigningIdentity,
@@ -589,7 +589,7 @@ def make_app(
                 return "; ".join(failed)
         return None
 
-    app = FastAPI(title="robot-md-gateway", version="0.4.0a1", lifespan=_lifespan)
+    app = FastAPI(title="robot-md-gateway", version=__version__, lifespan=_lifespan)
     # Why this process must not leave a clean-shutdown marker; None once its
     # shutdown has found nothing that could still be moving. Set by the
     # lifespan's exit, so an app that was never served never leaves one.
@@ -1759,7 +1759,22 @@ def make_app(
                       caller=caller, tier=tier)
 
         if require_envelope_signature:
-            env_result = verify_envelope(envelope_dict, resolver=resolver)
+            try:
+                env_result = verify_envelope(envelope_dict, resolver=resolver)
+            except Exception as exc:
+                # Malformed input must end as an audited, signed deny, never a 500.
+                reason = f"could not be verified ({type(exc).__name__})"
+                signed, marker = _record(
+                    "deny",
+                    f"envelope_signature: {reason}",
+                    None,
+                    raw_msg_id,
+                    envelope_dict=envelope_dict, ruri=envelope_dict.get("ruri"),
+                    rrn="", started_at=started_at, caller=caller, tier=tier,
+                )
+                detail = {"deny": "envelope_signature", "reason": reason}
+                _attach_signature(detail, signed, marker)
+                raise HTTPException(status_code=403, detail=detail) from None
             if not env_result.accepted:
                 signed, marker = _record(
                     "deny",
@@ -1797,27 +1812,42 @@ def make_app(
                 detail = {"deny": "replay", "reason": reason}
                 _attach_signature(detail, signed, marker)
                 raise HTTPException(status_code=403, detail=detail)
-            if (
-                revocation_resolver is not None
-                and env_result.kid
-                and revocation_cache.is_revoked(
-                    env_result.kid, resolver=revocation_resolver,
-                )
-            ):
-                signed, marker = _record(
-                    "deny",
-                    f"revoked_key: kid={env_result.kid}",
-                    env_result.kid,
-                    raw_msg_id,
-                    envelope_dict=envelope_dict, ruri=envelope_dict.get("ruri"),
-                    rrn="", started_at=started_at, caller=caller, tier=tier,
-                )
-                detail = {
-                    "deny": "revoked_key",
-                    "reason": f"kid {env_result.kid} is revoked",
-                }
-                _attach_signature(detail, signed, marker)
-                raise HTTPException(status_code=403, detail=detail)
+            if revocation_resolver is not None and env_result.kid:
+                try:
+                    revoked = revocation_cache.is_revoked(
+                        env_result.kid, resolver=revocation_resolver,
+                    )
+                except Exception as exc:
+                    reason = (
+                        f"revocation status of {env_result.kid} could not be checked "
+                        f"({type(exc).__name__})"
+                    )
+                    signed, marker = _record(
+                        "deny",
+                        f"revoked_key: {reason}",
+                        env_result.kid,
+                        raw_msg_id,
+                        envelope_dict=envelope_dict, ruri=envelope_dict.get("ruri"),
+                        rrn="", started_at=started_at, caller=caller, tier=tier,
+                    )
+                    detail = {"deny": "revoked_key", "reason": reason}
+                    _attach_signature(detail, signed, marker)
+                    raise HTTPException(status_code=403, detail=detail) from None
+                if revoked:
+                    signed, marker = _record(
+                        "deny",
+                        f"revoked_key: kid={env_result.kid}",
+                        env_result.kid,
+                        raw_msg_id,
+                        envelope_dict=envelope_dict, ruri=envelope_dict.get("ruri"),
+                        rrn="", started_at=started_at, caller=caller, tier=tier,
+                    )
+                    detail = {
+                        "deny": "revoked_key",
+                        "reason": f"kid {env_result.kid} is revoked",
+                    }
+                    _attach_signature(detail, signed, marker)
+                    raise HTTPException(status_code=403, detail=detail)
 
         try:
             envelope = InvokeEnvelope(**envelope_dict)

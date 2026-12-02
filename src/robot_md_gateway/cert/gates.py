@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
 from . import report as cert_report
@@ -40,7 +41,16 @@ class ConfidencePolicy:
 
 def check_confidence(envelope: dict, policy: ConfidencePolicy, *, motion: bool = False
                      ) -> tuple[bool, str]:
-    confidence = envelope.get("payload", {}).get("inference_confidence")
+    payload = envelope.get("payload")
+    if not isinstance(payload, dict):
+        cert_report.record_property(
+            property_id="RC-003",
+            outcome="fail",
+            evidence={"msg_id": envelope.get("msg_id"), "scope": envelope.get("scope"),
+                      "outcome": "denied (missing inference_confidence)"},
+        )
+        return False, "envelope payload missing inference_confidence"
+    confidence = payload.get("inference_confidence")
     if confidence is None:
         cert_report.record_property(
             property_id="RC-003",
@@ -49,6 +59,16 @@ def check_confidence(envelope: dict, policy: ConfidencePolicy, *, motion: bool =
                       "outcome": "denied (missing inference_confidence)"},
         )
         return False, "envelope payload missing inference_confidence"
+    if (isinstance(confidence, bool) or not isinstance(confidence, (int, float))
+            or not math.isfinite(confidence)):
+        cert_report.record_property(
+            property_id="RC-003",
+            outcome="fail",
+            evidence={"msg_id": envelope.get("msg_id"), "scope": envelope.get("scope"),
+                      "confidence": repr(confidence),
+                      "outcome": "denied (invalid inference_confidence)"},
+        )
+        return False, f"envelope payload inference_confidence {confidence!r} is not a finite number"
     threshold = policy.threshold_for(envelope.get("scope", "UNKNOWN"), motion=motion)
     if confidence < threshold:
         cert_report.record_property(
@@ -118,6 +138,8 @@ class HiTLPolicy:
         Unrecognized gate scopes are ignored (surfaced elsewhere as a gate-gap)."""
         scopes: set[str] = set()
         for gate in gates or []:
+            if not isinstance(gate, dict):
+                raise TypeError("hitl_gates entry must be a mapping")
             if not gate.get("require_auth"):
                 continue
             scopes |= _MANIFEST_GATE_SCOPE_MAP.get(gate.get("scope", ""), frozenset())
@@ -134,7 +156,7 @@ def check_hitl(envelope: dict, policy: HiTLPolicy, *, motion: bool = False) -> t
         )
         return True, "ok (not required)"
     chain = envelope.get("delegation_chain", [])
-    if not chain:
+    if not isinstance(chain, list) or not chain:
         cert_report.record_property(
             property_id="RC-004",
             outcome="fail",
@@ -146,6 +168,14 @@ def check_hitl(envelope: dict, policy: HiTLPolicy, *, motion: bool = False) -> t
         )
         return False, f"scope {scope} requires HiTL but envelope has no delegation_chain"
     last = chain[-1]
+    if not isinstance(last, dict):
+        cert_report.record_property(
+            property_id="RC-004",
+            outcome="fail",
+            evidence={"msg_id": envelope.get("msg_id"), "scope": scope,
+                      "outcome": "denied (malformed delegation_chain entry)"},
+        )
+        return False, "HiTL delegation_chain entry must be a mapping"
     last_scope = last.get("scope")
     if not (isinstance(last_scope, str) and isinstance(scope, str)
             and last_scope.upper() == scope.upper()):
@@ -160,7 +190,8 @@ def check_hitl(envelope: dict, policy: HiTLPolicy, *, motion: bool = False) -> t
             f"HiTL delegation_chain final scope {last.get('scope')} ≠ "
             f"requested scope {scope}"
         )
-    if not last.get("human_subject"):
+    human_subject = last.get("human_subject")
+    if not isinstance(human_subject, str) or not human_subject.strip():
         cert_report.record_property(
             property_id="RC-004",
             outcome="fail",
