@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Changed (breaking for signed manifests)
+
+- **Manifest signatures are domain-separated (footer v2).** The provenance
+  footer is now `<!-- ROBOT-MD-SIG v=2 kid=<kid> sig=<b64> -->` and its
+  signature covers `robot-md/manifest-signature/v2\n` followed by the body.
+  Before, it covered the bare body, so a key that also signs INVOKE envelopes
+  (canonical JSON) could have an envelope signature replayed as a manifest
+  signature. The old unversioned footer is refused with
+  `manifest_provenance: legacy ROBOT-MD-SIG footer ...; re-sign with
+  robot-md sign-manifest`. Re-sign every manifest with the robot-md release
+  that writes v2 footers before upgrading. `scripts/rrf_preflight.py` checks
+  v2 the same way and reports `manifest-signature-legacy`.
+
 ## [0.5.0a12] - 2026-11-30
 
 ### Changed

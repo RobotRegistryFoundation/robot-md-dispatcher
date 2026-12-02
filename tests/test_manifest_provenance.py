@@ -69,3 +69,68 @@ def test_result_is_typed():
     assert hasattr(result, "accepted")
     assert hasattr(result, "kid")
     assert hasattr(result, "reason")
+
+
+def _sign_v2(priv, body: str, kid: str) -> str:
+    import base64
+
+    from robot_md_gateway.manifest_provenance import MANIFEST_SIG_CONTEXT
+
+    sig = base64.b64encode(priv.sign(MANIFEST_SIG_CONTEXT + body.encode())).decode()
+    return f"{body}\n<!-- ROBOT-MD-SIG v=2 kid={kid} sig={sig} -->\n"
+
+
+def _resolver_for(priv, kid: str) -> _FakeRRFResolver:
+    from cryptography.hazmat.primitives import serialization
+
+    pem = priv.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    return _FakeRRFResolver({kid: pem})
+
+
+def test_legacy_unversioned_footer_refused_with_resign_hint(tmp_path):
+    """The pre-v2 footer signed the bare body; it is refused, even when it verifies."""
+    import base64
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    priv = Ed25519PrivateKey.generate()
+    body = "---\nrrn: RRN-1\n---\n\n# legacy"
+    sig = base64.b64encode(priv.sign(body.encode())).decode()
+    path = tmp_path / "ROBOT.md"
+    path.write_text(f"{body}\n<!-- ROBOT-MD-SIG kid=op sig={sig} -->\n")
+    result = verify_manifest(path, resolver=_resolver_for(priv, "op"))
+    assert not result.accepted
+    assert result.kid == "op"
+    assert "legacy" in result.reason and "sign-manifest" in result.reason
+
+
+def test_envelope_signature_cannot_pass_as_manifest_signature(tmp_path):
+    """Domain separation: canonical-JSON envelope bytes plus their signature, written
+    as a manifest, do not verify (the manifest pre-image carries a fixed prefix)."""
+    import base64
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from robot_md_gateway.canonical import canonical_json
+
+    priv = Ed25519PrivateKey.generate()
+    envelope = {"type": "INVOKE", "tool": "status.report", "envelope_signature": None}
+    pre = canonical_json(envelope, exclude="envelope_signature")
+    sig = base64.b64encode(priv.sign(pre)).decode()
+    path = tmp_path / "ROBOT.md"
+    path.write_text(pre.decode() + f"\n<!-- ROBOT-MD-SIG v=2 kid=op sig={sig} -->\n")
+    result = verify_manifest(path, resolver=_resolver_for(priv, "op"))
+    assert not result.accepted
+    assert "did not verify" in result.reason
+
+
+def test_v2_signature_roundtrip(tmp_path):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    priv = Ed25519PrivateKey.generate()
+    path = tmp_path / "ROBOT.md"
+    path.write_text(_sign_v2(priv, "---\nrrn: RRN-1\n---\n\n# ok", "op"))
+    result = verify_manifest(path, resolver=_resolver_for(priv, "op"))
+    assert result.accepted, result.reason

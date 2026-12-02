@@ -188,9 +188,11 @@ DRIVE_BACKENDS: dict[str, tuple[str, ...]] = {
     "pigpio": ("PWMDrive",),
 }
 
-# Same footer grammar as robot_md_gateway/manifest_provenance.py.
+# Same footer grammar and pre-image as robot_md_gateway/manifest_provenance.py.
+MANIFEST_SIG_CONTEXT = b"robot-md/manifest-signature/v2\n"
 _SIG_RE = re.compile(
-    r"\n<!--\s*ROBOT-MD-SIG\s+kid=(?P<kid>\S+)\s+sig=(?P<sig>[A-Za-z0-9+/=]+)\s*-->\s*\Z",
+    r"\n<!--\s*ROBOT-MD-SIG\s+(?:v=(?P<v>\d+)\s+)?kid=(?P<kid>\S+)"
+    r"\s+sig=(?P<sig>[A-Za-z0-9+/=]+)\s*-->\s*\Z",
 )
 
 
@@ -463,6 +465,7 @@ class Manifest:
     sig_b64_ok: bool = False
     body: bytes = b""
     footer: bool = False
+    legacy_footer: bool = False
     rrn: str = ""
     robot_name: str = ""
     signing_alg: str = ""
@@ -477,6 +480,7 @@ def parse_manifest(path: str, raw: bytes) -> Manifest:
     if match is not None:
         m.footer = True
         m.kid = match.group("kid")
+        m.legacy_footer = match.group("v") != "2"
         m.body = text[: match.start()].encode("utf-8")
         try:
             m.sig = base64.b64decode(match.group("sig"), validate=True)
@@ -906,6 +910,11 @@ class Preflight:
             self.find("manifest-signature-malformed", "the footer's sig is not valid base64",
                       stop_in=BOTH)
             return None
+        if mf.legacy_footer:
+            self.find("manifest-signature-legacy",
+                      "the footer has no v=2: the gateway refuses it; re-sign with "
+                      "`robot-md sign-manifest`", stop_in=BOTH)
+            return None
         if not mf.rrn:
             self.find("manifest-has-no-rrn",
                       "metadata.rrn is missing, so there is no registry record to look up",
@@ -927,7 +936,7 @@ class Preflight:
                       f"the local resolver cannot serve {mf.kid} ({entry['local']['result']}); "
                       "the gateway would refuse every invoke at manifest_provenance",
                       stop_in=BOTH)
-        elif ed25519_verifies(local_pub, mf.sig, mf.body):
+        elif ed25519_verifies(local_pub, mf.sig, MANIFEST_SIG_CONTEXT + mf.body):
             sig_rec["local"] = "verified"
         else:
             sig_rec["local"] = "failed"
@@ -936,7 +945,7 @@ class Preflight:
                       stop_in=BOTH)
         rres = entry["registry"]["result"]
         if rres == "found":
-            ok = ed25519_verifies(reg_pub, mf.sig, mf.body)
+            ok = ed25519_verifies(reg_pub, mf.sig, MANIFEST_SIG_CONTEXT + mf.body)
             sig_rec["registry"] = "verified" if ok else "failed"
         else:
             sig_rec["registry"] = rres

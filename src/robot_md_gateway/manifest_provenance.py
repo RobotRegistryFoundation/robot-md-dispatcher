@@ -4,16 +4,21 @@ Reads a ROBOT.md, extracts its signature footer, resolves the signing
 key's public-key PEM via an RRF resolver, and verifies the body
 signature. Returns a typed result.
 
-Signature footer format (transitional — to be reconciled with the
-robot-md spec once that side publishes a canonical signature scheme;
-not gated on any specific Plan 6 phase):
+Signature footer format (transitional — robot-md's spec/v0.2-design.md
+describes a detached .sig that nothing implements yet):
 
-    <!-- ROBOT-MD-SIG kid=<kid> sig=<base64> -->
+    <!-- ROBOT-MD-SIG v=2 kid=<kid> sig=<base64> -->
 
-The signed body is everything *before* the footer's leading blank line:
-specifically, the file's content up to (but not including) the trailing
-newline that immediately precedes the footer comment. This must agree
-exactly with the canonicalization the signer uses.
+The signature covers ``MANIFEST_SIG_CONTEXT`` followed by the body: the file's
+content up to (but not including) the newline that immediately precedes the
+footer comment. The prefix is domain separation: the same Ed25519 key may sign
+INVOKE envelopes, whose pre-image is canonical JSON, and without it an envelope
+and its signature could be replayed as a manifest whose body is that JSON.
+`robot-md sign-manifest` (robot_md.manifest_sig) is the producer; keep the two
+in lock-step.
+
+The earlier unversioned footer (``ROBOT-MD-SIG kid=.. sig=..``, signature over
+the bare body) is recognised and refused with a reason that says to re-sign.
 """
 
 from __future__ import annotations
@@ -28,8 +33,13 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+#: Domain-separation prefix of the manifest signature pre-image. Must match
+#: robot_md.manifest_sig.MANIFEST_SIG_CONTEXT byte for byte.
+MANIFEST_SIG_CONTEXT = b"robot-md/manifest-signature/v2\n"
+
 _SIG_RE = re.compile(
-    r"\n<!--\s*ROBOT-MD-SIG\s+kid=(?P<kid>\S+)\s+sig=(?P<sig>[A-Za-z0-9+/=]+)\s*-->\s*\Z",
+    r"\n<!--\s*ROBOT-MD-SIG\s+(?:v=(?P<v>\d+)\s+)?kid=(?P<kid>\S+)"
+    r"\s+sig=(?P<sig>[A-Za-z0-9+/=]+)\s*-->\s*\Z",
 )
 
 
@@ -68,13 +78,19 @@ def verify_manifest(path: Path, *, resolver: RRFResolver) -> ManifestProvenanceR
             reason="no ROBOT-MD-SIG footer (signature absent)",
         )
     kid = match.group("kid")
+    if match.group("v") != "2":
+        return ManifestProvenanceResult(
+            accepted=False, kid=kid,
+            reason="legacy ROBOT-MD-SIG footer (no v=2, signature not domain-separated); "
+            "re-sign with `robot-md sign-manifest`",
+        )
     try:
         sig = base64.b64decode(match.group("sig"))
     except ValueError:  # binascii.Error: bad padding in a hand-edited footer
         return ManifestProvenanceResult(
             accepted=False, kid=kid, reason="signature is not valid base64",
         )
-    body = text[: match.start()].encode("utf-8")
+    body = MANIFEST_SIG_CONTEXT + text[: match.start()].encode("utf-8")
 
     pub_pem = resolver.resolve_public_key_pem(kid)
     if pub_pem is None:
