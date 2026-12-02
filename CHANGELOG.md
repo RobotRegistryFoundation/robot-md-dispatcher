@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.0a15] - 2026-12-02
+
 ### Changed (breaking for gateways that set none of the flags)
 
 - **`serve` is hardened by default.** New `--profile hardened|compat`
