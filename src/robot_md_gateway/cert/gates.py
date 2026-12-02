@@ -155,11 +155,14 @@ def check_hitl(
     require_authorize: bool = False,
     now_ms: int | None = None,
     authorize_max_age_s: float | None = None,
+    spent: object | None = None,
 ) -> tuple[bool, str]:
     """RC-004. A gated INVOKE passes with a signed RCAN AUTHORIZE in its
     ``authorization`` member (see :mod:`.authorize`), or, unless
     ``require_authorize``, with the older unsigned ``delegation_chain``. An
-    AUTHORIZE that is present and fails is a deny: it never falls back."""
+    AUTHORIZE that is present and fails is a deny: it never falls back.
+    ``spent`` (a :class:`.authorize.SpentApprovals`) makes each approval good
+    for one dispatch."""
     from .authorize import DEFAULT_MAX_AGE_S, invoke_thought_id, verify_authorize
 
     scope = envelope.get("scope", "")
@@ -174,11 +177,12 @@ def check_hitl(
     if authorization is not None:
         import time
 
+        now = now_ms if now_ms is not None else int(time.time() * 1000)
         result = verify_authorize(
             authorization,
             envelope=envelope,
             approvers=tuple(approvers),
-            now_ms=now_ms if now_ms is not None else int(time.time() * 1000),
+            now_ms=now,
             max_age_s=authorize_max_age_s if authorize_max_age_s is not None else DEFAULT_MAX_AGE_S,
         )
         if not result.accepted:
@@ -189,6 +193,17 @@ def check_hitl(
                           "outcome": f"denied (AUTHORIZE: {result.reason})"},
             )
             return False, f"AUTHORIZE: {result.reason}"
+        if spent is not None and not spent.consume(
+            (f"authorize:{result.message_id}", f"thought:{result.thought_id}"),
+            now_ms=now, until_ms=result.valid_until_ms or now,
+        ):
+            cert_report.record_property(
+                property_id="RC-004",
+                outcome="fail",
+                evidence={"msg_id": envelope.get("msg_id"), "scope": scope,
+                          "outcome": "denied (AUTHORIZE already used)"},
+            )
+            return False, "AUTHORIZE: this approval was already used"
         cert_report.record_property(
             property_id="RC-004",
             outcome="pass",

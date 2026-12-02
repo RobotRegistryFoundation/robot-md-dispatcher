@@ -10,8 +10,8 @@ accepts it when all of these hold:
 * ``thought_id`` is :func:`invoke_thought_id` of the INVOKE: a SHA-256 over the
   INVOKE's ``msg_id``, ``ruri``, ``scope``, ``tool_name`` and ``tool_args``.
   The AUTHORIZE schema admits no other members, and this is how one approval
-  names exactly one command: change an argument and it no longer matches, and
-  the ``msg_id`` it names is replay-protected, so it is good once;
+  names exactly one command: change an argument and it no longer matches.
+  :class:`SpentApprovals` then makes it good for one dispatch;
 * ``timestamp_ms`` is at most ``max_age_s`` old and not in the future (beyond a
   small clock skew);
 * the signer is one of the manifest's ``safety.hitl_approvers``, the robot
@@ -39,6 +39,7 @@ import base64
 import binascii
 import hashlib
 import math
+import threading
 from dataclasses import dataclass
 
 from robot_md_gateway.canonical import canonical_json
@@ -118,12 +119,45 @@ def approvers_from_manifest(safety: object) -> tuple[Approver, ...]:
     return tuple(out)
 
 
+class SpentApprovals:
+    """AUTHORIZE messages already used, so each approves one dispatch.
+
+    The INVOKE replay cache runs only when envelope signatures are required;
+    this runs whatever that setting. It holds an entry until the approval
+    could no longer pass the age check anyway (its timestamp plus the max age
+    plus clock skew), so it stays as small as the approvals of the last few
+    minutes. Thread-safe: two concurrent requests with one approval cannot
+    both consume it.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._until: dict[str, int] = {}
+
+    def consume(self, keys: tuple[str, ...], *, now_ms: int, until_ms: int) -> bool:
+        """Mark ``keys`` spent until ``until_ms``. False if any already is."""
+        with self._lock:
+            for k in [k for k, t in self._until.items() if t < now_ms]:
+                del self._until[k]
+            if any(k in self._until for k in keys):
+                return False
+            for k in keys:
+                self._until[k] = until_ms
+            return True
+
+    def __len__(self) -> int:
+        return len(self._until)
+
+
 @dataclass(frozen=True)
 class AuthorizeResult:
     accepted: bool
     reason: str
     principal_id: str | None = None
     message_id: str | None = None
+    thought_id: str | None = None
+    #: When this approval stops passing the age check (ms since the epoch).
+    valid_until_ms: int | None = None
 
 
 def _deny(reason: str) -> AuthorizeResult:
@@ -197,4 +231,5 @@ def _verify(message, *, envelope, approvers, now_ms, max_age_s) -> AuthorizeResu
     if not verify_message_v1(message, pq_pub, expected_ed25519_public=approver.ed25519_pub):
         return _deny("AUTHORIZE signature did not verify")
     return AuthorizeResult(accepted=True, reason="ok", principal_id=approver.principal_id,
-                           message_id=message_id)
+                           message_id=message_id, thought_id=want,
+                           valid_until_ms=int(ts + max_age_s * 1000 + CLOCK_SKEW_S * 1000))

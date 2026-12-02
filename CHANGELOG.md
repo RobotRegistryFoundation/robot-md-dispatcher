@@ -13,6 +13,9 @@
   way through (off by default for now; the unsigned `delegation_chain` still
   passes when off). `ROBOT_MD_HITL_AUTHORIZE_MAX_AGE_S` (default 300) bounds an
   approval's age. A present-but-invalid AUTHORIZE never falls back to the chain.
+  Each approval is good for one dispatch (`SpentApprovals`), including on a
+  gateway that does not require envelope signatures, where the INVOKE replay
+  cache does not run.
 
 ## [0.5.0a13] - 2026-12-02
 

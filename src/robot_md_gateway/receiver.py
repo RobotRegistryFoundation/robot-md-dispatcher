@@ -73,7 +73,7 @@ from .cert.envelope import (
     sign_envelope,
     verify_envelope,
 )
-from .cert.authorize import approvers_from_manifest, invoke_thought_id
+from .cert.authorize import SpentApprovals, approvers_from_manifest, invoke_thought_id
 from .cert.gates import ConfidencePolicy, HiTLPolicy, check_confidence, check_hitl
 from .cert.policy import (
     ToolAllowlist,
@@ -507,6 +507,8 @@ def make_app(
         )
     if replay_cache is None:
         replay_cache = ReplayCache()
+    # Each signed HiTL approval is good for one dispatch, envelope signatures or not.
+    spent_approvals = SpentApprovals()
     if freshness_policy is None:
         freshness_policy = FreshnessPolicy()
     # Default the revocation cache at make_app level (parallel to replay_cache):
@@ -2049,6 +2051,7 @@ def make_app(
                 approvers=approvers,
                 require_authorize=hitl_require_authorize,
                 authorize_max_age_s=hitl_authorize_max_age_s,
+                spent=spent_approvals,
             )
             if not ok:
                 signed, marker = _record(
