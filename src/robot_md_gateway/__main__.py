@@ -26,26 +26,62 @@ def _validate_actuator_config(*, actuator_instance: object, config: dict) -> Non
     jsonschema.validate(instance=config, schema=schema)
 
 
-def _require_envelope_signature_from_env() -> bool:
-    """Read ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE from env. Defaults to False.
+#: `serve` profiles. ``hardened`` (the default since 0.5.0a15) turns on the
+#: checks a deployed robot should have; ``compat`` keeps the pre-a15 defaults
+#: (every one of them off) for a gateway that cannot meet them yet.
+PROFILES = ("hardened", "compat")
+#: What ``hardened`` turns on. RRN binding is not here: it needs an
+#: ``rcan://RRN-.../...`` ruri, and robot-md's invoke sends a registry ruri.
+HARDENED_FLAGS = (
+    "ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE",
+    "ROBOT_MD_HITL_FROM_MANIFEST",
+    "ROBOT_MD_HITL_REQUIRE_AUTHORIZE",
+)
+_FALSY = frozenset({"0", "false", "no", "off"})
 
-    Recognized true values: 1 / true / yes / on (case-insensitive).
-    Any other value (including empty) is False — preserves the receiver's
-    development-mode default while letting production deployments turn the
-    gate on without code changes.
+
+def _profile_from_env() -> str:
+    """ROBOT_MD_GATEWAY_PROFILE: hardened (default) or compat.
+
+    An unknown value refuses to boot rather than guess which one was meant."""
+    raw = os.environ.get("ROBOT_MD_GATEWAY_PROFILE", "").strip().lower()
+    if not raw:
+        return "hardened"
+    if raw not in PROFILES:
+        raise SystemExit(
+            f"ROBOT_MD_GATEWAY_PROFILE={raw!r}: use one of {', '.join(PROFILES)}")
+    return raw
+
+
+def _flag_from_env(name: str) -> bool:
+    """A boolean env flag whose default is the profile's.
+
+    Set to 1/true/yes/on: on. Set to 0/false/no/off: off, whatever the profile
+    (that is the per-flag opt-out). Unset, blank or anything else: on under
+    ``hardened`` for the flags it names, off otherwise.
     """
-    raw = os.environ.get("ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE", "")
-    return raw.strip().lower() in _TRUTHY
+    raw = os.environ.get(name, "").strip().lower()
+    if raw in _TRUTHY:
+        return True
+    if raw in _FALSY:
+        return False
+    return name in HARDENED_FLAGS and _profile_from_env() == "hardened"
+
+
+def _require_envelope_signature_from_env() -> bool:
+    """ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE; on by default under the hardened
+    profile. Off: the gateway records a caller's signature but does not
+    require one."""
+    return _flag_from_env("ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE")
 
 
 def _hitl_from_manifest_from_env() -> bool:
-    """Read ROBOT_MD_HITL_FROM_MANIFEST from env. Defaults to False.
+    """ROBOT_MD_HITL_FROM_MANIFEST; on by default under the hardened profile.
 
     When on, make_app builds the HiTL policy from the manifest's declared
-    `safety.hitl_gates` (B3) instead of the hardcoded set — production/HIL flips
-    it on via the env var without code changes.
+    `safety.hitl_gates` (B3) instead of the hardcoded set.
     """
-    return os.environ.get("ROBOT_MD_HITL_FROM_MANIFEST", "").strip().lower() in _TRUTHY
+    return _flag_from_env("ROBOT_MD_HITL_FROM_MANIFEST")
 
 
 def _hitl_authorize_from_env() -> tuple[bool, float | None]:
@@ -53,11 +89,11 @@ def _hitl_authorize_from_env() -> tuple[bool, float | None]:
     ROBOT_MD_HITL_AUTHORIZE_MAX_AGE_S (default 300).
 
     Off: a HiTL-gated INVOKE passes with a signed RCAN AUTHORIZE or the older
-    unsigned delegation_chain. On: only a signed AUTHORIZE from one of the
-    manifest's safety.hitl_approvers. A max age that is not a positive number
-    falls back to the default.
+    unsigned delegation_chain. On (the hardened profile's default): only a
+    signed AUTHORIZE from one of the manifest's safety.hitl_approvers. A max
+    age that is not a positive number falls back to the default.
     """
-    require = os.environ.get("ROBOT_MD_HITL_REQUIRE_AUTHORIZE", "").strip().lower() in _TRUTHY
+    require = _flag_from_env("ROBOT_MD_HITL_REQUIRE_AUTHORIZE")
     raw = os.environ.get("ROBOT_MD_HITL_AUTHORIZE_MAX_AGE_S", "").strip()
     max_age: float | None = None
     if raw:
@@ -97,6 +133,18 @@ def _motion_precheck_from_env():
         return CommandPrecheck.from_string(command, ttl_s=ttl)
     except ValueError as exc:
         raise SystemExit(f"ROBOT_MD_MOTION_PRECHECK could not be read: {exc}") from None
+
+
+def _log_profile(profile: str, flags: dict[str, bool]) -> None:
+    """Say at boot which checks are on, and which hardened ones were turned off."""
+    log = logging.getLogger("robot_md_gateway.profile")
+    on = [k for k, v in flags.items() if v]
+    off = [k for k in HARDENED_FLAGS if not flags.get(k)]
+    log.info("profile %s: on: %s", profile, ", ".join(on) or "none")
+    if off:
+        log.warning("profile %s: OFF: %s. Callers are trusted further than a hardened "
+                    "gateway trusts them%s", profile, ", ".join(off),
+                    "" if profile == "compat" else " (turned off by env)")
 
 
 def _require_rrn_binding_from_env() -> bool:
@@ -340,6 +388,14 @@ def main() -> None:
     serve.add_argument("--port", type=int, default=8080)
     serve.add_argument("--robot-md", default=None, help="Path to ROBOT.md (sets ROBOT_MD_PATH)")
     serve.add_argument(
+        "--profile",
+        choices=PROFILES,
+        default=None,
+        help="hardened (default): require envelope signatures, enforce the manifest's "
+        "HiTL gates, accept only signed approvals. compat: the pre-0.5.0a15 defaults. "
+        "Sets ROBOT_MD_GATEWAY_PROFILE; a single ROBOT_MD_* flag set to 0 still wins.",
+    )
+    serve.add_argument(
         "--bearers",
         default=None,
         help="Path to bearers YAML (sets ROBOT_MD_BEARERS_FILE)",
@@ -450,6 +506,8 @@ def main() -> None:
         from . import clean_shutdown
 
         unclean = clean_shutdown.consume()
+        if args.profile:
+            os.environ["ROBOT_MD_GATEWAY_PROFILE"] = args.profile
         if args.robot_md:
             os.environ["ROBOT_MD_PATH"] = args.robot_md
         if args.bearers:
@@ -504,12 +562,19 @@ def main() -> None:
                     "clean_shutdown: %s, so every declared stop is sent at start", unclean)
             tool_allowlist = _build_tool_allowlist_from_env()
             tool_tier_requirements = _build_tool_tier_requirements_from_env()
+            profile = _profile_from_env()
             require_envelope_signature = _require_envelope_signature_from_env()
             freshness_policy = _freshness_policy_from_env()
             hitl_from_manifest = _hitl_from_manifest_from_env()
             hitl_require_authorize, hitl_authorize_max_age_s = _hitl_authorize_from_env()
             require_rrn_binding = _require_rrn_binding_from_env()
             pinned_manifest_path = _pinned_manifest_from_env()
+            _log_profile(profile, {
+                "ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE": require_envelope_signature,
+                "ROBOT_MD_HITL_FROM_MANIFEST": hitl_from_manifest,
+                "ROBOT_MD_HITL_REQUIRE_AUTHORIZE": hitl_require_authorize,
+                "ROBOT_MD_REQUIRE_RRN_BINDING": require_rrn_binding,
+            })
             motion_precheck = _motion_precheck_from_env()
             if motion_precheck is not None:
                 logging.getLogger("robot_md_gateway.precheck").info(

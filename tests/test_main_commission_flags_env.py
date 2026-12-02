@@ -25,6 +25,7 @@ _FNS = {
 def _clear_env(monkeypatch):
     for v in _VARS:
         monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("ROBOT_MD_GATEWAY_PROFILE", "compat")  # hardened: test_main_serve_profile
 
 
 @pytest.mark.parametrize("var", _VARS)

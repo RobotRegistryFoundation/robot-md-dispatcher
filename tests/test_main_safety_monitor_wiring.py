@@ -30,6 +30,7 @@ def _serve(monkeypatch, *argv: str):
         monkeypatch.delenv(v, raising=False)
     # serve reads and removes the clean-shutdown marker there: never a real one.
     monkeypatch.delenv("STATE_DIRECTORY", raising=False)
+    monkeypatch.setenv("ROBOT_MD_GATEWAY_PROFILE", "compat")  # its test client sends unsigned
     gw_main.main()
     return captured["app"]
 

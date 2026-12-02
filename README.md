@@ -52,8 +52,9 @@ plaintext goals, never SDK sessions. Every envelope is checked for:
 list.** Checks 1, 2, 3, 4 and 6 run on every request but a declared stop, which
 skips 1, 4 and 5 as item 6 says. The envelope signature
 check itself, and check 5 (replay and freshness) which sits behind it, run
-**only when `ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE` is on, and it is off by
-default**. With it off the gateway still reads the envelope and still applies
+**only when `ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE` is on. It is on by default
+since 0.5.0a15 (the `hardened` profile, below) and off under
+`--profile compat` or with the variable set to `0`**. With it off the gateway still reads the envelope and still applies
 the other five checks, but it does not require the envelope to be signed and
 therefore does not check the id against the replay window or the timestamp
 against the freshness window. Turning it on is one environment variable, and a
@@ -605,6 +606,41 @@ model, would also stop the robot when the connection to the model is lost.
 
 ## Configuration
 
+### Profiles: hardened by default (0.5.0a15)
+
+`robot-md-gateway serve` starts in the **hardened** profile unless told
+otherwise. Hardened turns on, when they are not set:
+
+- `ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE`: every envelope must be signed by a key
+  this gateway can resolve (and replay + freshness run).
+- `ROBOT_MD_HITL_FROM_MANIFEST`: the HiTL gates are the signed manifest's
+  `safety.hitl_gates`.
+- `ROBOT_MD_HITL_REQUIRE_AUTHORIZE`: a gated motion needs a signed RCAN
+  AUTHORIZE from one of the manifest's `safety.hitl_approvers`.
+
+`ROBOT_MD_REQUIRE_RRN_BINDING` is not part of it: it needs an
+`rcan://RRN-.../...` ruri, and `robot-md invoke` sends a registry ruri.
+
+The opt-outs, smallest first:
+
+- one check: set its variable to `0` (`ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE=0`).
+  An unreadable value (`disabled`, a typo) keeps the hardened default.
+- all of them: `serve --profile compat`, or `ROBOT_MD_GATEWAY_PROFILE=compat`.
+  That is the behaviour of 0.5.0a14 and earlier. Anything set to `1` still
+  turns on.
+
+The gateway logs its profile at boot and warns, by name, for each hardened
+check that is off.
+
+**Upgrading from 0.5.0a14 or earlier.** A gateway that set none of these
+variables was running with all of them off. After the upgrade it requires
+signed envelopes and signed approvals, so unsigned clients get a signed 403. To
+keep the old behaviour while you move clients over, add
+`ROBOT_MD_GATEWAY_PROFILE=compat` to the unit's environment before restarting.
+Gateways installed by `robot-md install-gateway` already set the first two
+checks on; they now also require signed approvals for gated motions (see "HiTL
+approvals" below), or set `ROBOT_MD_HITL_REQUIRE_AUTHORIZE=0`.
+
 Environment variables (also settable via CLI flags — flags win):
 
 | Variable | Purpose | Default |
@@ -614,7 +650,8 @@ Environment variables (also settable via CLI flags — flags win):
 | `ROBOT_MD_MCP_COMMAND` | Stdio MCP command the gateway dispatches to | `robot-md-mcp` |
 | `ROBOT_MD_MCP_ARGS` | Space-separated args for the MCP command | (none) |
 | `ROBOT_MD_LOG_LEVEL` | Python log level | `INFO` |
-| `ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE` | Require every envelope to carry a signature this gateway can check. **The replay window and the freshness window below only run when this is on.** | off |
+| `ROBOT_MD_GATEWAY_PROFILE` | `hardened` or `compat` (see Profiles). An unknown value refuses to boot | `hardened` |
+| `ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE` | Require every envelope to carry a signature this gateway can check. **The replay window and the freshness window below only run when this is on.** | on (`hardened`), off (`compat`) |
 | `ROBOT_MD_ENVELOPE_MAX_SKEW_S` | Half-width of the envelope freshness window, in seconds, both directions. Unparseable, zero or negative values log a warning and fall back to the default, because a zero window would deny every envelope that carries a timestamp | `300` |
 | `ROBOT_MD_REQUIRE_ENVELOPE_TIMESTAMP` | Deny an envelope that carries no `timestamp_ms` instead of letting it through unchecked | off |
 

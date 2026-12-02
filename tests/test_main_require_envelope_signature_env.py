@@ -1,7 +1,6 @@
-"""Unit tests for ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE env parsing.
-
-The default (False) preserves the receiver's development-mode behavior;
-production flips it on via the env var.
+"""Unit tests for ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE env parsing under the
+compat profile (the pre-0.5.0a15 defaults: off unless set). The hardened
+default is in test_main_serve_profile.py.
 """
 from __future__ import annotations
 
@@ -13,6 +12,7 @@ from robot_md_gateway.__main__ import _require_envelope_signature_from_env
 @pytest.fixture(autouse=True)
 def _clear_env(monkeypatch):
     monkeypatch.delenv("ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE", raising=False)
+    monkeypatch.setenv("ROBOT_MD_GATEWAY_PROFILE", "compat")
 
 
 def test_unset_returns_false():
