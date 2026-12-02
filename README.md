@@ -744,8 +744,10 @@ only if:
 - `decision` is `APPROVE` (`REJECT` is a deny), and `ruri` is the INVOKE's;
 - `thought_id` is `invoke-sha256:` + the SHA-256 of the RFC 8785 canonical JSON
   of the INVOKE's `{msg_id, ruri, scope, tool_name, tool_args}`. One approval
-  names one command: change an argument and it no longer matches, and the
-  `msg_id` is replay-protected, so it is good once. A `hitl_required` deny
+  names one command: change an argument and it no longer matches. Each
+  approval is good for one dispatch: the gateway keeps used approvals (by
+  `message_id` and `thought_id`) until they would be too old anyway, whether
+  or not envelope signatures are required. A `hitl_required` deny
   returns this value as `thought_id`, ready to approve;
 - `timestamp_ms` is at most `ROBOT_MD_HITL_AUTHORIZE_MAX_AGE_S` (default 300) old;
 - the signer is one of the signed manifest's approvers, pinned by full keys

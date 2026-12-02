@@ -263,3 +263,37 @@ def test_serve_reads_the_authorize_settings(monkeypatch, env, want):
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     assert _hitl_authorize_from_env() == want
+
+
+def test_an_approval_is_good_once_even_without_envelope_signatures(tmp_path):
+    from robot_md_gateway.cert.authorize import SpentApprovals
+
+    env = _envelope()
+    env["authorization"] = SIGNER.authorize(env)
+    spent = SpentApprovals()
+    assert _check(env, spent=spent)[0] is True
+    ok, reason = _check(env, spent=spent)
+    assert not ok and "already used" in reason
+    # a second, fresh AUTHORIZE for the same command (same msg_id) is spent too
+    env2 = {**env, "authorization": SIGNER.authorize(env)}
+    assert _check(env2, spent=spent)[0] is False
+
+
+def test_spent_approvals_forget_what_could_no_longer_pass():
+    from robot_md_gateway.cert.authorize import SpentApprovals
+
+    spent = SpentApprovals()
+    assert spent.consume(("a",), now_ms=0, until_ms=10)
+    assert not spent.consume(("a",), now_ms=5, until_ms=10)
+    assert spent.consume(("b",), now_ms=11, until_ms=20)
+    assert len(spent) == 1  # "a" pruned
+
+
+def test_gateway_refuses_a_replayed_approval(tmp_path):
+    client, _ = _app()  # envelope signatures not required
+    env = _envelope(manifest_path=str(_manifest(tmp_path, SIGNER.manifest_entry())))
+    env["authorization"] = SIGNER.authorize(env)
+    assert client.post("/v1/invoke", json=env).status_code == 200
+    again = client.post("/v1/invoke", json=env)
+    assert again.status_code == 403
+    assert "already used" in again.json()["detail"]["reason"]
