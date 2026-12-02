@@ -652,6 +652,8 @@ Environment variables (also settable via CLI flags — flags win):
 | `ROBOT_MD_LOG_LEVEL` | Python log level | `INFO` |
 | `ROBOT_MD_GATEWAY_PROFILE` | `hardened` or `compat` (see Profiles). An unknown value refuses to boot | `hardened` |
 | `ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE` | Require every envelope to carry a signature this gateway can check. **The replay window and the freshness window below only run when this is on.** | on (`hardened`), off (`compat`) |
+| `ROBOT_MD_CHECK_REVOCATION` | Ask the registry (`GET /v2/keys/<kid>`) whether each signed request's key is still in force, answer reused 60 s. Only `status: active` passes; revoked (410), unknown or expired (404), or an unreachable registry is a signed 403 `revoked_key`. Needs `ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE`. Leave it off on a robot that runs offline: it would refuse every command | off |
+| `ROBOT_MD_REVOCATION_URL` | Registry base for the revocation check | `OPENCASTOR_OPS_RRF_URL`, else `https://robotregistryfoundation.org` |
 | `ROBOT_MD_ENVELOPE_MAX_SKEW_S` | Half-width of the envelope freshness window, in seconds, both directions. Unparseable, zero or negative values log a warning and fall back to the default, because a zero window would deny every envelope that carries a timestamp | `300` |
 | `ROBOT_MD_REQUIRE_ENVELOPE_TIMESTAMP` | Deny an envelope that carries no `timestamp_ms` instead of letting it through unchecked | off |
 

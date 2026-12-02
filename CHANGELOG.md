@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Key revocation check in `serve`** (`ROBOT_MD_CHECK_REVOCATION=1`, base
+  `ROBOT_MD_REVOCATION_URL`). The receiver has enforced revocation since Plan 6
+  when given a resolver; `serve` now builds one from the registry's
+  `/v2/keys/<kid>`: only `status: active` passes, 410 is revoked, and 404, 5xx
+  or no answer are refused as "could not check". Off by default, including
+  under `hardened`, because a robot without the registry would refuse every
+  signed command. The last open piece of the closed #40.
+
 ## [0.5.0a15] - 2026-12-02
 
 ### Changed (breaking for gateways that set none of the flags)

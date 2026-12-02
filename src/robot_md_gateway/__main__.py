@@ -546,6 +546,7 @@ def main() -> None:
             from .auth import (
                 BearerStore,
                 RRFResolverFromEnv,
+                RRFRevocationResolverFromEnv,
                 load_actuator_section,
                 load_actuators_section,
             )
@@ -575,6 +576,12 @@ def main() -> None:
                 "ROBOT_MD_HITL_REQUIRE_AUTHORIZE": hitl_require_authorize,
                 "ROBOT_MD_REQUIRE_RRN_BINDING": require_rrn_binding,
             })
+            revocation_resolver = RRFRevocationResolverFromEnv.from_env()
+            if revocation_resolver is not None:
+                logging.getLogger("robot_md_gateway.revocation").info(
+                    "revocation check on: every signed request's kid is checked at %s "
+                    "(answer reused 60 s); revoked, unknown or unreachable is refused",
+                    revocation_resolver.base_url)
             motion_precheck = _motion_precheck_from_env()
             if motion_precheck is not None:
                 logging.getLogger("robot_md_gateway.precheck").info(
@@ -659,6 +666,7 @@ def main() -> None:
                     hitl_require_authorize=hitl_require_authorize,
                     hitl_authorize_max_age_s=hitl_authorize_max_age_s,
                     require_rrn_binding=require_rrn_binding,
+                    revocation_resolver=revocation_resolver,
                     pinned_manifest_path=pinned_manifest_path,
                     audit_chain=audit_chain,
                     safety_monitor=safety_monitor,
@@ -694,6 +702,7 @@ def main() -> None:
                     hitl_require_authorize=hitl_require_authorize,
                     hitl_authorize_max_age_s=hitl_authorize_max_age_s,
                     require_rrn_binding=require_rrn_binding,
+                    revocation_resolver=revocation_resolver,
                     pinned_manifest_path=pinned_manifest_path,
                     audit_chain=audit_chain,
                     safety_monitor=safety_monitor,
