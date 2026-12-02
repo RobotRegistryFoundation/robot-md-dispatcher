@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.0a13] - 2026-12-02
+
 ### Changed (breaking for signed manifests)
 
 - **Manifest signatures are domain-separated (footer v2).** The provenance
