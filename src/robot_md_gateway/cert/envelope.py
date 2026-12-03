@@ -7,12 +7,13 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 
-from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+
 from robot_md_gateway.canonical import canonical_json
 
 from ..manifest_provenance import RRFResolver
+from ..pq import HybridSigner, as_signer, resolve_ml_dsa_pub, verify_detached
 from . import report as cert_report
 
 __all__ = [
@@ -34,9 +35,20 @@ class EnvelopeVerificationResult:
     accepted: bool
     kid: str | None
     reason: str
+    #: ``pqc-hybrid-v1`` or ``ed25519`` (classical signature only) when accepted.
+    profile: str | None = None
 
 
-def verify_envelope(envelope: dict, *, resolver: RRFResolver) -> EnvelopeVerificationResult:
+def verify_envelope(
+    envelope: dict, *, resolver: RRFResolver, require_pq: bool = False,
+) -> EnvelopeVerificationResult:
+    """RC-001: verify ``envelope_signature`` over the canonical envelope.
+
+    ``alg: pqc-hybrid-v1`` needs both halves to verify against the kid's keys
+    on record. ``alg: Ed25519`` (or no alg, as older clients send) verifies as
+    classical signature only, and is refused when the kid's key on record has
+    an ML-DSA-65 half (no downgrade) or when ``require_pq`` is set.
+    """
     if not isinstance(envelope, dict):
         return EnvelopeVerificationResult(
             accepted=False, kid=None, reason="envelope must be a mapping",
@@ -60,12 +72,15 @@ def verify_envelope(envelope: dict, *, resolver: RRFResolver) -> EnvelopeVerific
         return EnvelopeVerificationResult(
             accepted=False, kid=kid, reason="envelope_signature missing sig",
         )
-    try:
-        sig_bytes = base64.b64decode(raw_sig, validate=True)
-    except (ValueError, TypeError):
-        return EnvelopeVerificationResult(
-            accepted=False, kid=kid, reason="envelope_signature sig is not valid base64",
-        )
+    alg = sig.get("alg")
+    if alg is None or alg == "Ed25519":
+        try:
+            base64.b64decode(raw_sig, validate=True)
+        except (ValueError, TypeError):
+            return EnvelopeVerificationResult(
+                accepted=False, kid=kid,
+                reason="envelope_signature sig is not valid base64",
+            )
     pem = resolver.resolve_public_key_pem(kid)
     if pem is None:
         return EnvelopeVerificationResult(
@@ -82,40 +97,46 @@ def verify_envelope(envelope: dict, *, resolver: RRFResolver) -> EnvelopeVerific
             accepted=False, kid=kid, reason="not Ed25519",
         )
     try:
-        pub.verify(
-            sig_bytes,
-            canonical_json(envelope, exclude="envelope_signature"),
-        )
-    except (InvalidSignature, ValueError, TypeError):
+        ml_dsa_pub = resolve_ml_dsa_pub(resolver, kid)
+        message = canonical_json(envelope, exclude="envelope_signature")
+    except (ValueError, TypeError) as exc:
         return EnvelopeVerificationResult(
-            accepted=False, kid=kid, reason="signature did not verify",
+            accepted=False, kid=kid, reason=f"could not be verified ({type(exc).__name__})",
         )
+    checked = verify_detached(
+        alg=alg, value=raw_sig, message=message, ed25519_pub=pub,
+        ml_dsa_pub=ml_dsa_pub, pq_kid=sig.get("pq_kid"), require_pq=require_pq,
+    )
+    if not checked.ok:
+        return EnvelopeVerificationResult(accepted=False, kid=kid, reason=checked.reason)
     cert_report.record_property(
         property_id="RC-001",
         outcome="pass",
-        evidence={"kid": kid, "msg_id": envelope.get("msg_id")},
+        evidence={"kid": kid, "msg_id": envelope.get("msg_id"), "profile": checked.profile},
     )
-    return EnvelopeVerificationResult(accepted=True, kid=kid, reason="ok")
+    return EnvelopeVerificationResult(
+        accepted=True, kid=kid, reason=checked.reason, profile=checked.profile,
+    )
 
 
-def sign_envelope(priv: Ed25519PrivateKey, body: dict, kid: str) -> dict:
-    """Attach a detached Ed25519 ``envelope_signature`` over ``canonical_json(body)``.
+def sign_envelope(priv: HybridSigner | Ed25519PrivateKey, body: dict, kid: str) -> dict:
+    """Attach a detached ``envelope_signature`` over ``canonical_json(body)``.
 
     ``body`` MUST NOT already contain an ``envelope_signature`` key. The signature
     covers the canonical bytes of ``body`` as-is; verification recomputes
     ``canonical_json(envelope, exclude="envelope_signature")``, which strips the
-    block this function attaches. Standard (not urlsafe) base64; ``alg="Ed25519"``.
+    block this function attaches.
 
-    Promoted verbatim from ``scripts/emit_gateway_authority_report.py:_sign_envelope``
-    so the production outcome-signer and the CI evidence-signer share one recipe.
-    Mutates and returns ``body``.
+    A hybrid signer (``pq.HybridSigner`` with an ML-DSA-65 key) writes
+    ``{kid, alg: "pqc-hybrid-v1", sig: "pqc-hybrid-v1.<ed25519>.<ml-dsa>", pq_kid}``.
+    A bare Ed25519 key, or a signer without an ML-DSA half, writes the classical
+    ``{kid, alg: "Ed25519", sig: <standard base64>}`` exactly as before.
+
+    One recipe for the production outcome-signer, the intent-signer, the
+    operator's signed clear and the CI evidence-signer. Mutates and returns
+    ``body``.
     """
-    sig = priv.sign(canonical_json(body))
-    body["envelope_signature"] = {
-        "kid": kid,
-        "alg": "Ed25519",
-        "sig": base64.b64encode(sig).decode(),
-    }
+    body["envelope_signature"] = as_signer(priv).signature_block(canonical_json(body), kid)
     return body
 
 

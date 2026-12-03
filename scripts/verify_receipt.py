@@ -6,6 +6,15 @@ action-trace line, or a bare signed outcome) and the signing kid's Ed25519
 PUBLIC key, verify the detached ``envelope_signature`` over the canonical bytes
 of the outcome — then flip one byte and prove verification fails.
 
+SIGNATURE PROFILES. ``alg: pqc-hybrid-v1`` receipts carry
+``sig = "pqc-hybrid-v1.<ed25519 b64url>.<ml-dsa-65 b64url>"``: Ed25519 and
+ML-DSA-65 (FIPS 204) over the same bytes, and BOTH must verify, so
+``--pq-pubkey`` (the kid's raw ML-DSA-65 public key) is required for them.
+``alg: Ed25519`` receipts verify as "classical signature only", except when
+``--pq-pubkey`` is given: a kid whose key has an ML-DSA-65 half must sign
+hybrid, so an Ed25519-only receipt from it is refused (no downgrade).
+``--require-pq`` refuses every Ed25519-only receipt.
+
 This is deliberately STANDALONE: it imports only the Python stdlib and
 ``cryptography``. It does NOT import robot_md_gateway or rcan, so it exercises
 the same contract a third party (e.g. the iOS app) implements from scratch:
@@ -211,18 +220,66 @@ def load_pubkey(path: str) -> Ed25519PublicKey:
     return pub
 
 
-def verify(outcome: dict, pub: Ed25519PublicKey) -> bool:
+def load_pq_pubkey(path: str) -> bytes:
+    """A raw ML-DSA-65 public key: the 1952 bytes, or their base64 text."""
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except OSError as exc:
+        raise SystemExit2(f"cannot read pq pubkey {path}: {exc}") from exc
+    if len(raw) != 1952:
+        try:
+            raw = base64.b64decode(raw.strip(), validate=True)
+        except ValueError as exc:
+            raise SystemExit2(f"{path} is neither raw nor base64 ML-DSA-65") from exc
+    if len(raw) != 1952:
+        raise SystemExit2(f"{path} is not a 1952-byte ML-DSA-65 public key")
+    return raw
+
+
+def _b64url(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def check(outcome: dict, pub: Ed25519PublicKey, ml_dsa_pub: bytes | None = None,
+          *, require_pq: bool = False) -> tuple[bool, str]:
+    """(verified, profile or reason). Profile is ``pqc-hybrid-v1`` or ``ed25519``."""
     sig_block = outcome.get("envelope_signature")
     if not isinstance(sig_block, dict) or "sig" not in sig_block:
-        return False
+        return False, "no envelope_signature"
+    message = canonical_json(outcome, exclude="envelope_signature")
+    alg = sig_block.get("alg")
+    if alg == "pqc-hybrid-v1":
+        if ml_dsa_pub is None:
+            return False, "pqc-hybrid-v1 receipt: pass --pq-pubkey to check the ML-DSA-65 half"
+        parts = str(sig_block["sig"]).split(".")
+        if len(parts) != 3 or parts[0] != "pqc-hybrid-v1":
+            return False, "malformed pqc-hybrid-v1 signature"
+        from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA65PublicKey
+
+        try:
+            pub.verify(_b64url(parts[1]), message)
+            MLDSA65PublicKey.from_public_bytes(ml_dsa_pub).verify(_b64url(parts[2]), message)
+        except (InvalidSignature, ValueError):
+            return False, "a signature half did not verify"
+        return True, "pqc-hybrid-v1"
+    if alg not in (None, "Ed25519"):
+        return False, f"unknown alg {alg!r}"
+    if ml_dsa_pub is not None:
+        return False, ("Ed25519-only receipt from a kid whose key has an ML-DSA-65 half; "
+                       "refused (no downgrade)")
+    if require_pq:
+        return False, "classical signature only; --require-pq refuses it"
     try:
-        pub.verify(
-            base64.b64decode(sig_block["sig"]),
-            canonical_json(outcome, exclude="envelope_signature"),
-        )
-        return True
+        pub.verify(base64.b64decode(sig_block["sig"]), message)
     except (InvalidSignature, ValueError):
-        return False
+        return False, "signature did not verify"
+    return True, "ed25519"
+
+
+def verify(outcome: dict, pub: Ed25519PublicKey, ml_dsa_pub: bytes | None = None,
+           *, require_pq: bool = False) -> bool:
+    return check(outcome, pub, ml_dsa_pub, require_pq=require_pq)[0]
 
 
 #: Exit code for walk mode when nothing is provably missing but something named
@@ -411,6 +468,10 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--receipt", help="path to receipt JSON")
     ap.add_argument("--pubkey", help="path to the kid's Ed25519 PUBLIC key PEM")
+    ap.add_argument("--pq-pubkey",
+                    help="path to the kid's raw ML-DSA-65 public key (1952 bytes, or base64)")
+    ap.add_argument("--require-pq", action="store_true",
+                    help="refuse a receipt with a classical (Ed25519-only) signature")
     ap.add_argument(
         "--walk", metavar="FILE",
         help="walk an NDJSON export and report the first gap by seq and any "
@@ -445,12 +506,17 @@ def main(argv: list[str] | None = None) -> int:
         outcome = extract_outcome(receipt)
         version = receipt_version(outcome)
         pub = load_pubkey(args.pubkey)
+        ml_dsa_pub = load_pq_pubkey(args.pq_pubkey) if args.pq_pubkey else None
     except SystemExit2 as exc:
         print(f"ERROR: {exc.msg}", file=sys.stderr)
         return 2
 
     kid = outcome["envelope_signature"].get("kid")
-    authentic = verify(outcome, pub)
+    authentic, profile = check(outcome, pub, ml_dsa_pub, require_pq=args.require_pq)
+    if authentic:
+        print("signature: " + (
+            "pqc-hybrid-v1 (ML-DSA-65 and Ed25519; both verified)"
+            if profile == "pqc-hybrid-v1" else "classical signature only (Ed25519)"))
     print(f"kid={kid}  status={outcome.get('status')}  corr_id={outcome.get('corr_id')}")
     if version >= 2:
         # Printed from the SIGNED body, so these are the values the signature
@@ -465,7 +531,8 @@ def main(argv: list[str] | None = None) -> int:
         print("receipt_version=1  caller=<not carried by v1 receipts>  tier=<not carried>")
     print(f"[1] authentic signature verifies: {'PASS' if authentic else 'FAIL'}")
     if not authentic:
-        print("=> signature did NOT verify against the supplied public key", file=sys.stderr)
+        print(f"=> signature did NOT verify against the supplied public key ({profile})",
+              file=sys.stderr)
         return 1
 
     if version >= 2:
@@ -495,7 +562,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         tampered["corr_id"] = _flip_one_byte(str(outcome.get("corr_id", "x")))
         flipped_field = "corr_id"
-    tamper_rejected = not verify(tampered, pub)
+    tamper_rejected = not verify(tampered, pub, ml_dsa_pub, require_pq=args.require_pq)
     print(
         f"[2] one-byte-flipped copy rejected (field: {flipped_field}): "
         f"{'PASS' if tamper_rejected else 'FAIL'}"

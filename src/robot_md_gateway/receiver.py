@@ -287,6 +287,7 @@ def make_app(
     actuators: dict[str, Actuator] | None = None,
     actuator_configs: dict[str, dict] | None = None,
     signing_identity: SigningIdentity | None = None,
+    require_pq: bool = False,
     attestation_export_file: Path | None = None,
     clock: Callable[[], float] | None = None,
     stops_at_start: str | None = None,
@@ -631,7 +632,7 @@ def make_app(
         caller: str | None,
         tier: str | None,
     ) -> tuple[dict | None, str]:
-        """Build the Ed25519-signed outcome for BOTH the wire receipt and the
+        """Build the signed outcome (pqc-hybrid-v1 with a hybrid key) for BOTH the wire receipt and the
         NDJSON attestation export.
 
         Returns ``(signed_outcome, marker)``. ``marker`` is ``"attested"`` when a
@@ -689,7 +690,7 @@ def make_app(
             caller=caller,
             tier=tier,
         )
-        signed = sign_envelope(signing_identity.priv, body, signing_identity.kid)
+        signed = sign_envelope(signing_identity.signer, body, signing_identity.kid)
         return signed, "attested"
 
     def _emit_attestation(
@@ -811,7 +812,7 @@ def make_app(
                     recorded_at=recorded_at,
                 )
                 signed_intent = sign_envelope(
-                    signing_identity.priv, intent, signing_identity.kid
+                    signing_identity.signer, intent, signing_identity.kid
                 )
                 append_trace_line(
                     attestation_export_file,
@@ -1586,7 +1587,7 @@ def make_app(
             # The actuator did what it was asked, and the gateway then stopped
             # it: a trip began while it ran. Said here, and in the record.
             response["stopped_again"] = again
-        # Embed the Ed25519-signed outcome so the client can verify the receipt on
+        # Embed the signed outcome so the client can verify the receipt on
         # the wire (envelope_signature: {kid, alg, sig}). When attestation is not
         # configured, this attaches attestation="unattested" + envelope_signature=null.
         _attach_signature(response, signed_outcome, marker)
@@ -1765,7 +1766,9 @@ def make_app(
 
         if require_envelope_signature:
             try:
-                env_result = verify_envelope(envelope_dict, resolver=resolver)
+                env_result = verify_envelope(
+                    envelope_dict, resolver=resolver, require_pq=require_pq,
+                )
             except Exception as exc:
                 # Malformed input must end as an audited, signed deny, never a 500.
                 reason = f"could not be verified ({type(exc).__name__})"
@@ -1883,7 +1886,9 @@ def make_app(
             _attach_signature(detail, signed, marker)
             raise HTTPException(status_code=403, detail=detail)
 
-        manifest_result = verify_manifest(Path(envelope.manifest_path), resolver=resolver)
+        manifest_result = verify_manifest(
+            Path(envelope.manifest_path), resolver=resolver, require_pq=require_pq,
+        )
         if not manifest_result.accepted:
             cert_report.record_property_fail(
                 property_id="MF-002",
@@ -1915,6 +1920,7 @@ def make_app(
                 "manifest_kid": manifest_result.kid,
                 "manifest_path": envelope.manifest_path,
                 "msg_id": envelope.msg_id,
+                "signature_profile": manifest_result.profile,
             },
         )
 
@@ -2335,7 +2341,7 @@ def make_app(
         if body.get("type") != "ESTOP_CLEAR":
             return f"the envelope's type is {body.get('type')!r}, not 'ESTOP_CLEAR'", None
         try:
-            result = verify_envelope(body, resolver=resolver)
+            result = verify_envelope(body, resolver=resolver, require_pq=require_pq)
         except Exception as exc:
             return f"envelope_signature: could not be verified ({type(exc).__name__})", None
         if not result.accepted:
