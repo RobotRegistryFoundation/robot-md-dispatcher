@@ -160,9 +160,10 @@ def test_heartbeats_then_a_signed_clear_arm_a_held_gateway(tmp_path):
 
 
 def test_the_keystore_file_robot_md_invoke_signs_with_gives_its_pq_kid(tmp_path):
-    priv, kid = load_signing_key(str(_keystore(tmp_path, OPERATOR_KEY, "deadbeef")))
+    signer, kid = load_signing_key(str(_keystore(tmp_path, OPERATOR_KEY, "deadbeef")))
     assert kid == "deadbeef"
-    assert priv.public_key().public_bytes(serialization.Encoding.Raw,
+    assert not signer.hybrid               # this keystore's ml_dsa half is empty
+    assert signer.ed25519.public_key().public_bytes(serialization.Encoding.Raw,
                                           serialization.PublicFormat.Raw) == (
         OPERATOR_KEY.public_key().public_bytes(serialization.Encoding.Raw,
                                                serialization.PublicFormat.Raw))

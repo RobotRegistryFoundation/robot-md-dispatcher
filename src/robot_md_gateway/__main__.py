@@ -157,6 +157,20 @@ def _require_rrn_binding_from_env() -> bool:
     return os.environ.get("ROBOT_MD_REQUIRE_RRN_BINDING", "").strip().lower() in _TRUTHY
 
 
+def _require_pq_from_env() -> bool:
+    """Read ROBOT_MD_REQUIRE_PQ from env. Defaults to False.
+
+    When on, the gateway refuses every classical (Ed25519-only) signature it
+    checks: a v=2 manifest footer, and an envelope whose ``alg`` is not
+    ``pqc-hybrid-v1``. With it off those still verify, reported as "classical
+    signature only", unless the signer's key on record has an ML-DSA-65 half,
+    which is refused either way (no downgrade). Not part of the hardened
+    profile: turn it on once every manifest and client on this robot signs
+    pqc-hybrid-v1.
+    """
+    return os.environ.get("ROBOT_MD_REQUIRE_PQ", "").strip().lower() in _TRUTHY
+
+
 def _pinned_manifest_from_env() -> Path | None:
     """Read ROBOT_MD_PATH as the manifest the receiver PINS (#29).
 
@@ -360,12 +374,37 @@ def _operator(args: argparse.Namespace) -> int:
                 return 0
         envelope = None
         if args.key:
-            priv, kid = load_signing_key(args.key, args.kid)
-            envelope = build_clear(priv, kid, ruri=args.ruri)
+            signer, kid = load_signing_key(args.key, args.kid)
+            envelope = build_clear(signer, kid, ruri=args.ruri)
         return clear(args.gateway, token, envelope=envelope)
     except (OperatorError, OSError) as exc:
         print(f"robot-md-gateway {args.cmd}: {exc}", file=sys.stderr)
         return 2
+
+
+def _keygen(out: str) -> int:
+    """`keygen`: a new hybrid key file, and the public halves to register."""
+    import base64
+    import json
+
+    from .pq import generate_key_file
+
+    try:
+        signer = generate_key_file(out)
+    except FileExistsError:
+        print(f"robot-md-gateway keygen: {out} exists; not overwritten", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"robot-md-gateway keygen: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps({
+        "key_file": out,
+        "alg": signer.alg,
+        "pq_kid": signer.pq_kid,
+        "ed25519_pub_b64": base64.b64encode(signer.ed25519_public).decode(),
+        "ml_dsa_pub_b64": base64.b64encode(signer.ml_dsa_public or b"").decode(),
+    }, indent=2))
+    return 0
 
 
 def main() -> None:
@@ -401,10 +440,24 @@ def main() -> None:
         help="Path to bearers YAML (sets ROBOT_MD_BEARERS_FILE)",
     )
     serve.add_argument(
+        "--require-pq",
+        action="store_true",
+        help="Refuse classical (Ed25519-only) signatures: v=2 manifest footers and "
+        "envelopes not signed pqc-hybrid-v1 (ML-DSA-65 and Ed25519). Sets "
+        "ROBOT_MD_REQUIRE_PQ=1.",
+    )
+    serve.add_argument(
         "--mcp-command",
         default=None,
         help="Stdio MCP command to spawn (default: robot-md-mcp)",
     )
+
+    keygen = sub.add_parser(
+        "keygen",
+        help="Write a new hybrid (ML-DSA-65 + Ed25519) key file, for "
+        "ROBOT_MD_ATTESTATION_KEY_FILE; prints its public keys",
+    )
+    keygen.add_argument("--out", required=True, help="Path to write (never overwritten)")
 
     init = sub.add_parser(
         "init",
@@ -479,7 +532,8 @@ def main() -> None:
     clear_p.add_argument(
         "--key", default=None,
         help="Sign an ESTOP_CLEAR envelope with this key: robot-md's keystore file "
-        "(~/.robot-md/keys/<rrn>.signing.json) or an Ed25519 PKCS8 PEM",
+        "(~/.robot-md/keys/<rrn>.signing.json, signs pqc-hybrid-v1), a hybrid key "
+        "file from `keygen`, or an Ed25519 PKCS8 PEM (classical signature only)",
     )
     clear_p.add_argument(
         "--kid", default=None,
@@ -514,6 +568,8 @@ def main() -> None:
             os.environ["ROBOT_MD_BEARERS_FILE"] = args.bearers
         if args.mcp_command:
             os.environ["ROBOT_MD_MCP_COMMAND"] = args.mcp_command
+        if args.require_pq:
+            os.environ["ROBOT_MD_REQUIRE_PQ"] = "1"
 
         logging.basicConfig(
             level=os.environ.get("ROBOT_MD_LOG_LEVEL", "INFO"),
@@ -570,6 +626,12 @@ def main() -> None:
             hitl_require_authorize, hitl_authorize_max_age_s = _hitl_authorize_from_env()
             require_rrn_binding = _require_rrn_binding_from_env()
             pinned_manifest_path = _pinned_manifest_from_env()
+            require_pq = _require_pq_from_env()
+            logging.getLogger("robot_md_gateway.pq").info(
+                "require pq: %s (ROBOT_MD_REQUIRE_PQ); %s", "on" if require_pq else "off",
+                "classical (Ed25519-only) signatures are refused" if require_pq else
+                "classical signatures verify as 'classical signature only' unless the "
+                "signer's key on record has an ML-DSA-65 half")
             _log_profile(profile, {
                 "ROBOT_MD_REQUIRE_ENVELOPE_SIGNATURE": require_envelope_signature,
                 "ROBOT_MD_HITL_FROM_MANIFEST": hitl_from_manifest,
@@ -674,6 +736,7 @@ def main() -> None:
                     actuator_configs=actuator_configs,
                     bearers=bearers,
                     signing_identity=signing_identity,
+                    require_pq=require_pq,
                     attestation_export_file=attestation_export_file,
                     stops_at_start=unclean,
                     on_shutdown=_at_shutdown,
@@ -710,6 +773,7 @@ def main() -> None:
                     actuator_config=actuator_section["config"],
                     bearers=bearers,
                     signing_identity=signing_identity,
+                    require_pq=require_pq,
                     attestation_export_file=attestation_export_file,
                     stops_at_start=unclean,
                     on_shutdown=_at_shutdown,
@@ -732,6 +796,9 @@ def main() -> None:
 
     if args.cmd in ("heartbeat", "clear"):
         sys.exit(_operator(args))
+
+    if args.cmd == "keygen":
+        sys.exit(_keygen(args.out))
 
     if args.cmd == "list-actuators":
         from .actuator import discover_actuators

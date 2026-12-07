@@ -4,6 +4,30 @@
 
 ### Added
 
+- **pqc-hybrid-v1 signatures (ML-DSA-65, FIPS 204, and Ed25519 over the same
+  bytes; both must verify).** Profile `pqc-hybrid-v1` from rcan-spec
+  `docs/crypto/pqc-profile.md`, via pyca `cryptography>=50`. Every existing
+  signature slot keeps its signing input; `alg` becomes `pqc-hybrid-v1`, `sig`
+  becomes `pqc-hybrid-v1.<ed25519 b64url>.<ml-dsa b64url>`, and `pq_kid` sits
+  next to `kid`.
+  - Receipts, intents and export lines are hybrid when
+    `ROBOT_MD_ATTESTATION_KEY_FILE` is a hybrid JSON key file (new
+    `robot-md-gateway keygen --out PATH`). An Ed25519 PEM there still works and
+    signs classical-only, with a warning at boot.
+  - Audit bundle export, the signed clear (`clear --key`, robot-md keystores
+    now sign with both halves) and the release report signer take the same key
+    files.
+  - Manifest footer **v=3**: `<!-- ROBOT-MD-SIG v=3 kid=.. pq_kid=.. sig=pqc-hybrid-v1.. -->`,
+    same prefix and body as v=2.
+  - Verification has no downgrade: a v=2 footer or an `alg: Ed25519` envelope
+    still verifies, reported as "classical signature only", unless the
+    signer's key on record has an ML-DSA-65 half (RRF `/v2/keys` returns
+    `pq_public_key_b64`), in which case it is refused. `--require-pq` /
+    `ROBOT_MD_REQUIRE_PQ=1` refuses every classical signature. A malformed
+    `pq_public_key_b64` makes the kid unresolvable instead of turning the rule
+    off.
+  - `scripts/verify_receipt.py` gains `--pq-pubkey` and `--require-pq`.
+
 - **Key revocation check in `serve`** (`ROBOT_MD_CHECK_REVOCATION=1`, base
   `ROBOT_MD_REVOCATION_URL`). The receiver has enforced revocation since Plan 6
   when given a resolver; `serve` now builds one from the registry's

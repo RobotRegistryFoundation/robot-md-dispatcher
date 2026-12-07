@@ -296,7 +296,8 @@ def _resolver_user_agent(suffix: str) -> str:
 
 
 class RRFResolverFromEnv:
-    """Resolves a kid → public-key PEM via the RRF v2 API.
+    """Resolves a kid → public-key PEM (and ML-DSA-65 key, when the registry
+    holds one) via the RRF v2 API.
 
     Reads OPENCASTOR_OPS_RRF_URL (default https://robotregistryfoundation.org).
     Validates ``kid`` strictly before URL interpolation. Caches up to
@@ -316,7 +317,9 @@ class RRFResolverFromEnv:
         self._ttl_s = ttl_s
         self._max_entries = max_entries
         self._clock = clock
-        self._cache: OrderedDict[str, tuple[float | None, bytes]] = OrderedDict()
+        self._cache: OrderedDict[str, tuple[float | None, tuple[bytes, bytes | None]]] = (
+            OrderedDict()
+        )
 
     @classmethod
     def from_env(cls) -> RRFResolverFromEnv:
@@ -332,14 +335,25 @@ class RRFResolverFromEnv:
         return cls(os.environ.get("OPENCASTOR_OPS_RRF_URL", default), ttl_s=ttl_s)
 
     def resolve_public_key_pem(self, kid: str) -> bytes | None:
+        entry = self._lookup(kid)
+        return entry[0] if entry is not None else None
+
+    def resolve_pq_public_key(self, kid: str) -> bytes | None:
+        """The raw ML-DSA-65 public key on record for ``kid`` (``pq_public_key_b64``),
+        or None when the registry holds none. A record whose ML-DSA field is
+        present but malformed resolves to nothing at all (see ``_lookup``)."""
+        entry = self._lookup(kid)
+        return entry[1] if entry is not None else None
+
+    def _lookup(self, kid: str) -> tuple[bytes, bytes | None] | None:
         if not is_valid_kid(kid):
             return None
         now = self._clock()
         cached = self._cache.get(kid)
         if cached is not None:
-            expires_at, pem = cached
+            expires_at, entry = cached
             if expires_at is None or now < expires_at:
-                return pem
+                return entry
             self._cache.pop(kid, None)
         import json
         import urllib.request
@@ -365,15 +379,41 @@ class RRFResolverFromEnv:
                 pem = payload.get("public_key_pem", "")
                 if not isinstance(pem, str) or not pem:
                     return None
-                pem_bytes = pem.encode("utf-8")
+                pq = _pq_public_key_from(payload)
+                if pq is False:
+                    # Present but malformed: fail closed. Treating it as "no
+                    # ML-DSA key" would let a damaged record turn off the
+                    # no-downgrade rule for this signer.
+                    return None
+                entry = (pem.encode("utf-8"), pq)
                 while len(self._cache) >= self._max_entries:
                     self._cache.popitem(last=False)
                 expires = None if self._ttl_s is None else now + self._ttl_s
-                self._cache[kid] = (expires, pem_bytes)
-                return pem_bytes
+                self._cache[kid] = (expires, entry)
+                return entry
         except Exception:
             return None
 
+
+def _pq_public_key_from(payload: dict) -> bytes | bool | None:
+    """The ML-DSA-65 key in a /v2/keys answer: bytes, None when absent, False
+    when present but not a base64 1952-byte key."""
+    import base64
+    import binascii
+
+    raw = payload.get("pq_public_key_b64")
+    if raw is None or raw == "":
+        return None
+    if not isinstance(raw, str):
+        return False
+    alg = payload.get("pq_alg")
+    if alg is not None and alg != "ML-DSA-65":
+        return False
+    try:
+        pub = base64.b64decode(raw, validate=True)
+    except (ValueError, binascii.Error):
+        return False
+    return pub if len(pub) == 1952 else False
 
 
 class RRFRevocationResolverFromEnv:

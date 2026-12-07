@@ -16,7 +16,6 @@ uses for its EV-001 audit bundles.
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 import os
 import subprocess
@@ -32,6 +31,7 @@ from rcan.audit_bundle import canonical_json
 
 from robot_md_gateway.cert import report as cert_report
 from robot_md_gateway.cert.audit import AuditChain, AuditEntry
+from robot_md_gateway.cert.envelope import sign_envelope
 from robot_md_gateway.cert.gates import (
     ConfidencePolicy,
     HiTLPolicy,
@@ -41,6 +41,7 @@ from robot_md_gateway.cert.gates import (
 from robot_md_gateway.cert.policy import ToolAllowlist
 from robot_md_gateway.cert.revocation import RevocationCache, round_trip_register
 from robot_md_gateway.cert.safety import GatewayState, SafetyMonitor
+from robot_md_gateway.pq import load_signer_bytes
 from robot_md_gateway.receiver import make_app
 from robot_md_gateway.udev_policy import generate_rules
 
@@ -86,17 +87,6 @@ def _ed25519_keypair() -> tuple[Ed25519PrivateKey, bytes, bytes]:
         format=serialization.PublicFormat.SubjectPublicKeyInfo,
     )
     return priv, priv_pem, pub_pem
-
-
-def _sign_envelope(priv: Ed25519PrivateKey, body: dict, kid: str) -> dict:
-    """Attach an envelope_signature block over canonical_json(body)."""
-    sig = priv.sign(canonical_json(body))
-    body["envelope_signature"] = {
-        "kid": kid,
-        "alg": "Ed25519",
-        "sig": base64.b64encode(sig).decode(),
-    }
-    return body
 
 
 def _run_evidence_collection(fixtures: Path) -> None:
@@ -200,7 +190,7 @@ def _run_evidence_collection(fixtures: Path) -> None:
         "tool_args": {},
         "manifest_path": str(fixtures / "signed-good.md"),
     }
-    rc_body = _sign_envelope(principal_priv, rc_body, principal_kid)
+    rc_body = sign_envelope(principal_priv, rc_body, principal_kid)
     # First post: RC-001 records (signed envelope accepted).
     client_rc.post("/v1/invoke", json=rc_body)
     # Second post (same msg_id): RC-002 records (replay rejected).
@@ -260,29 +250,25 @@ def _run_evidence_collection(fixtures: Path) -> None:
 
 
 def _sign_report(out_path: Path, *, signing_key_pem: Path, kid: str) -> None:
-    """Sign the report JSON in place with an Ed25519 release key.
+    """Sign the report JSON in place with the release key.
 
-    The signed body is the serialized report with ``schema_version`` bumped to
-    ``"1.0"`` and a ``signature`` block appended. The signature covers
-    ``canonical_json(body)`` over the body BEFORE the signature is added —
-    matching the pattern in ``cert/audit.py``'s ``export_signed`` so signing
-    is reproducible.
+    The key file is a hybrid JSON key file (signature ``alg`` pqc-hybrid-v1:
+    ML-DSA-65 and Ed25519 over the same bytes) or an Ed25519 PKCS8 PEM
+    (``alg`` Ed25519, classical signature only). The signed body is the
+    serialized report with ``schema_version`` bumped to ``"1.0"`` and a
+    ``signature`` block appended. The signature covers ``canonical_json(body)``
+    over the body BEFORE the signature is added, matching ``cert/audit.py``'s
+    ``export_signed`` so signing is reproducible.
     """
-    priv = serialization.load_pem_private_key(signing_key_pem.read_bytes(), password=None)
-    if not isinstance(priv, Ed25519PrivateKey):
-        raise SystemExit(
-            f"Expected Ed25519 private key, got {type(priv).__name__}"
-        )
+    try:
+        signer = load_signer_bytes(signing_key_pem.read_bytes())
+    except ValueError as exc:
+        raise SystemExit(f"{signing_key_pem}: {exc}") from None
     body = json.loads(out_path.read_text())
     body["schema_version"] = "1.0"  # bump from unsigned (0.1) to signed (1.0)
-    sig = priv.sign(canonical_json(body))
-    body["signature"] = {
-        "kid": kid,
-        "alg": "Ed25519",
-        "sig": base64.b64encode(sig).decode(),
-    }
+    body["signature"] = signer.signature_block(canonical_json(body), kid)
     out_path.write_text(json.dumps(body, indent=2))
-    print(f"Signed {out_path} with kid={kid}")
+    print(f"Signed {out_path} with kid={kid} ({signer.alg})")
 
 
 def main() -> None:
@@ -299,7 +285,8 @@ def main() -> None:
         "--signing-key-pem",
         type=Path,
         default=None,
-        help="Optional Ed25519 PEM private key. When provided, the emitted JSON "
+        help="Optional release key: a hybrid JSON key file (robot-md-gateway "
+             "keygen) or an Ed25519 PEM private key. When provided, the emitted JSON "
              "is signed in place and --kid is required.",
     )
     parser.add_argument(

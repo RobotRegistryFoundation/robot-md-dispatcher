@@ -16,11 +16,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 from robot_md_gateway.canonical import canonical_json
 
 from .actuator import ActuatorOutcome
+from .pq import CLASSICAL_ONLY, HybridSigner, MlDsaSigner, load_signer_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -41,18 +42,33 @@ RECEIPT_VERSION = 2
 
 @dataclass(frozen=True)
 class SigningIdentity:
-    """The gateway's persistent attestation identity (Ed25519 only at runtime)."""
+    """The gateway's persistent attestation identity.
+
+    ``ml_dsa`` set: every receipt, intent and export line is signed
+    pqc-hybrid-v1 (ML-DSA-65 and Ed25519 over the same bytes). ``ml_dsa`` None
+    (an Ed25519 PEM key file): Ed25519 only, as before, and the gateway logs
+    that its records carry a classical signature only.
+    """
 
     priv: Ed25519PrivateKey
     kid: str
     ran: str | None
+    ml_dsa: MlDsaSigner | None = None
+
+    @property
+    def signer(self) -> HybridSigner:
+        return HybridSigner(ed25519=self.priv, ml_dsa=self.ml_dsa)
 
 
 def load_signing_identity_from_env() -> SigningIdentity | None:
     """Load the attestation identity from ROBOT_MD_ATTESTATION_* env vars.
 
-    Requires ROBOT_MD_ATTESTATION_KEY_FILE (path to an Ed25519 PKCS8 PEM private
-    key) and ROBOT_MD_ATTESTATION_KID. ROBOT_MD_ATTESTATION_RAN is optional
+    Requires ROBOT_MD_ATTESTATION_KEY_FILE and ROBOT_MD_ATTESTATION_KID. The key
+    file is either a hybrid JSON key file (``{"ed25519": {"pub","sec"},
+    "ml_dsa": {"pub","seed"}, "pq_kid"}``, as ``robot-md-gateway keygen``
+    writes; robot-md's expanded ``ml_dsa.sec`` is accepted too) or, for
+    deployments not yet re-keyed, an Ed25519 PKCS8 PEM private key, which signs
+    classical-only records. ROBOT_MD_ATTESTATION_RAN is optional
     (traceability/logging only). Any missing/invalid input -> returns None and
     logs a WARNING ("attestation disabled"); the gateway keeps running as verifier.
     """
@@ -70,19 +86,23 @@ def load_signing_identity_from_env() -> SigningIdentity | None:
         logger.warning("attestation disabled: key file %s not found", key_file)
         return None
     try:
-        priv = serialization.load_pem_private_key(path.read_bytes(), password=None)
+        signer = load_signer_bytes(path.read_bytes())
     except (ValueError, OSError, TypeError) as exc:
         # TypeError: an encrypted PKCS8 key loaded with password=None. Any
         # missing/invalid input -> graceful verifier-only (per the docstring).
         logger.warning("attestation disabled: cannot load key file %s: %s", key_file, exc)
         return None
-    if not isinstance(priv, Ed25519PrivateKey):
+    if signer.hybrid:
+        logger.info("attestation enabled: kid=%s pq_kid=%s alg=%s ran=%s",
+                    kid, signer.pq_kid, signer.alg, ran or "<unset>")
+    else:
         logger.warning(
-            "attestation disabled: key file %s is not an Ed25519 private key", key_file
+            "attestation enabled with an Ed25519-only key (kid=%s): records carry a %s. "
+            "Point ROBOT_MD_ATTESTATION_KEY_FILE at a hybrid key file "
+            "(robot-md-gateway keygen) to sign with ML-DSA-65 and Ed25519.",
+            kid, CLASSICAL_ONLY,
         )
-        return None
-    logger.info("attestation enabled: kid=%s ran=%s", kid, ran or "<unset>")
-    return SigningIdentity(priv=priv, kid=kid, ran=ran)
+    return SigningIdentity(priv=signer.ed25519, kid=kid, ran=ran, ml_dsa=signer.ml_dsa)
 
 
 def outcome_status(*, decision: str, success: bool | None, error_kind: str | None) -> str:
@@ -214,8 +234,8 @@ def build_intent(
     """Build the flat intent payload, WITHOUT envelope_signature.
 
     Signed by exactly the same recipe the outcome is: the caller passes the
-    returned dict to ``sign_envelope(priv, intent, kid)``, which attaches a
-    detached Ed25519 ``envelope_signature`` over ``canonical_json(intent)``. No
+    returned dict to ``sign_envelope(signer, intent, kid)``, which attaches a
+    detached ``envelope_signature`` over ``canonical_json(intent)``. No
     new crypto, no second key, no second format.
 
     ``status`` is ``"dispatching"`` and is never any other value. It is not an

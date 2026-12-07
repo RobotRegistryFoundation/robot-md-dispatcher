@@ -25,7 +25,6 @@ Neither decides anything: the gateway does. They print what it answered.
 
 from __future__ import annotations
 
-import base64
 import ipaddress
 import json
 import os
@@ -39,10 +38,10 @@ import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from .cert.envelope import sign_envelope
+from .pq import HybridSigner, load_signer_bytes
 
 #: Where both tools look for the bearer token when no --token-file is given.
 TOKEN_ENV = "ROBOT_MD_GATEWAY_TOKEN"
@@ -252,40 +251,37 @@ def heartbeat(
     return 0
 
 
-def load_signing_key(path: str, kid: str | None = None) -> tuple[Ed25519PrivateKey, str]:
+def load_signing_key(path: str, kid: str | None = None) -> tuple[HybridSigner, str]:
     """The key that signs a clear, and its key id.
 
-    Either robot-md's keystore file (`~/.robot-md/keys/<rrn>.signing.json`,
-    whose Ed25519 half signs and whose `pq_kid` is the key id `robot-md invoke`
-    sends), or an Ed25519 PKCS8 PEM private key, which needs `kid`. The key id
-    must be one the gateway's resolver knows (on bob: the registry, RRF)."""
+    Either robot-md's keystore file (`~/.robot-md/keys/<rrn>.signing.json`),
+    whose Ed25519 and ML-DSA-65 halves both sign (pqc-hybrid-v1) and whose
+    `pq_kid` is the key id `robot-md invoke` sends; a hybrid key file of the
+    same shape (`robot-md-gateway keygen`); or an Ed25519 PKCS8 PEM private key,
+    which signs classical-only and needs `kid`. The key id must be one the
+    gateway's resolver knows (on bob: the registry, RRF)."""
     raw = Path(path).expanduser().read_bytes()
-    if raw.lstrip().startswith(b"{"):
+    is_json = raw.lstrip().startswith(b"{")
+    try:
+        signer = load_signer_bytes(raw)
+    except ValueError as exc:
+        what = "a robot-md keystore file" if is_json else "an unencrypted PEM private key"
+        raise OperatorError(f"{path} is not {what} ({exc})") from None
+    if is_json and not kid:
         try:
-            data = json.loads(raw)
-            priv = Ed25519PrivateKey.from_private_bytes(base64.b64decode(data["ed25519"]["sec"]))
-        except (ValueError, KeyError, TypeError) as exc:
-            raise OperatorError(f"{path} is not a robot-md keystore file "
-                                f"({type(exc).__name__})") from None
-        kid = kid or data.get("pq_kid")
-    else:
-        try:
-            priv = serialization.load_pem_private_key(raw, password=None)
-        except (ValueError, TypeError) as exc:
-            raise OperatorError(f"{path} is not an unencrypted PEM private key "
-                                f"({type(exc).__name__})") from None
-        if not isinstance(priv, Ed25519PrivateKey):
-            raise OperatorError(f"{path} is not an Ed25519 private key")
+            kid = json.loads(raw).get("pq_kid") or signer.pq_kid
+        except (ValueError, AttributeError):
+            kid = signer.pq_kid
     if not kid:
         raise OperatorError("no key id: pass --kid, the id the gateway's resolver knows")
-    return priv, kid
+    return signer, kid
 
 
-def build_clear(priv: Ed25519PrivateKey, kid: str, *, ruri: str | None = None,
+def build_clear(signer: HybridSigner | Ed25519PrivateKey, kid: str, *, ruri: str | None = None,
                 now_ms: int | None = None) -> dict:
     """A signed ESTOP_CLEAR envelope, as the gateway checks one where it
     requires signatures: a new msg_id, the current timestamp_ms, a nonce, and
-    an Ed25519 signature by the gateway's own recipe."""
+    a signature by the gateway's own recipe (pqc-hybrid-v1 with a hybrid key)."""
     body: dict = {
         "type": "ESTOP_CLEAR",
         "msg_id": uuid.uuid4().hex,
@@ -294,7 +290,7 @@ def build_clear(priv: Ed25519PrivateKey, kid: str, *, ruri: str | None = None,
     }
     if ruri:
         body["ruri"] = ruri
-    return sign_envelope(priv, body, kid)
+    return sign_envelope(signer, body, kid)
 
 
 def clear(

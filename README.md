@@ -656,6 +656,32 @@ Environment variables (also settable via CLI flags — flags win):
 | `ROBOT_MD_REVOCATION_URL` | Registry base for the revocation check | `OPENCASTOR_OPS_RRF_URL`, else `https://robotregistryfoundation.org` |
 | `ROBOT_MD_ENVELOPE_MAX_SKEW_S` | Half-width of the envelope freshness window, in seconds, both directions. Unparseable, zero or negative values log a warning and fall back to the default, because a zero window would deny every envelope that carries a timestamp | `300` |
 | `ROBOT_MD_REQUIRE_ENVELOPE_TIMESTAMP` | Deny an envelope that carries no `timestamp_ms` instead of letting it through unchecked | off |
+| `ROBOT_MD_REQUIRE_PQ` | Refuse every classical (Ed25519-only) signature: v=2 manifest footers and envelopes not signed `pqc-hybrid-v1`. Also `serve --require-pq`. See "Hybrid signatures" | off |
+| `ROBOT_MD_ATTESTATION_KEY_FILE` | The gateway's own signing key: a hybrid JSON key file (`robot-md-gateway keygen --out <file>`) signs receipts, intents and export lines `pqc-hybrid-v1`; an Ed25519 PEM still works and signs classical-only, with a warning at boot | unset (unattested) |
+
+### Hybrid signatures (pqc-hybrid-v1)
+
+Every signature the gateway writes or checks can be profile `pqc-hybrid-v1`
+(rcan-spec `docs/crypto/pqc-profile.md`): Ed25519 and ML-DSA-65 (FIPS 204)
+over the same bytes, and both must verify. Each slot keeps its signing input;
+the value becomes `sig: "pqc-hybrid-v1.<ed25519 b64url>.<ml-dsa b64url>"` with
+`alg: "pqc-hybrid-v1"` and `pq_kid` beside `kid`. The manifest footer for it
+is `v=3`:
+
+    <!-- ROBOT-MD-SIG v=3 kid=<kid> pq_kid=<8 hex> sig=pqc-hybrid-v1.<ed25519>.<ml-dsa> -->
+
+The ML-DSA-65 key comes from the resolver (`pq_public_key_b64` in RRF
+`/v2/keys/<kid>`), never from the signed object. No downgrade:
+
+- a hybrid signature with either half failing, or from a kid with no ML-DSA-65
+  key on record, is refused;
+- an Ed25519-only signature (v=2 footer, `alg: Ed25519` or no `alg`) verifies,
+  reported as "classical signature only", unless the kid's key on record has an
+  ML-DSA-65 half, in which case it is refused;
+- `ROBOT_MD_REQUIRE_PQ=1` refuses every Ed25519-only signature.
+
+`scripts/verify_receipt.py --pq-pubkey <raw or base64 ML-DSA-65 key>` checks a
+hybrid receipt offline.
 
 ## What a client gets back
 

@@ -1,8 +1,10 @@
 """Audit-bundle export for cert property EV-001.
 
 This is the gateway's per-session message audit chain — a hash-linked
-list of allow/deny decisions, signed once with the gateway's Ed25519
-key, verifiable offline.
+list of allow/deny decisions, signed once with the gateway's key, verifiable
+offline. With a hybrid key the bundle's ``signature`` is pqc-hybrid-v1
+(ML-DSA-65 and Ed25519 over the same canonical bytes; both must verify); with
+an Ed25519 PEM key it is Ed25519 only, as before.
 
 Distinct from rcan-spec's compliance `audit-bundle-v1` (which carries
 cert artifacts with nested signatures). Both are 'audit bundles' in
@@ -11,7 +13,6 @@ the colloquial sense; only `canonical_json` is shared via rcan-py.
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import threading
 from dataclasses import dataclass, field
@@ -19,8 +20,10 @@ from datetime import datetime, timezone
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
 from robot_md_gateway.canonical import canonical_json
 
+from ..pq import HybridSigner, load_signer_bytes, verify_detached
 from . import report as cert_report
 
 
@@ -122,32 +125,47 @@ class AuditChain:
             self.entries.append(stored)
             return stored
 
-    def export_signed(self, *, signing_key_pem: bytes, kid: str) -> dict:
-        priv = serialization.load_pem_private_key(signing_key_pem, password=None)
+    def export_signed(
+        self, *, signing_key_pem: bytes | None = None, kid: str,
+        signer: HybridSigner | None = None,
+    ) -> dict:
+        """Sign the chain once. ``signer`` or ``signing_key_pem`` (the bytes of a
+        hybrid JSON key file or an Ed25519 PKCS8 PEM)."""
+        if signer is None:
+            if signing_key_pem is None:
+                raise ValueError("export_signed needs signer or signing_key_pem")
+            signer = load_signer_bytes(signing_key_pem)
         body = {
             "schema_version": "1.0",
             "exported_at": datetime.now(tz=timezone.utc).isoformat(),
             "entry_count": len(self.entries),
             "entries": [e.__dict__ for e in self.entries],
         }
-        sig = priv.sign(canonical_json(body))
         bundle = {
             **body,
-            "signature": {
-                "kid": kid,
-                "alg": "Ed25519",
-                "sig": base64.b64encode(sig).decode(),
-            },
+            "signature": signer.signature_block(canonical_json(body), kid),
         }
         cert_report.record_property_pass(
             property_id="EV-001",
-            evidence={"entry_count": len(self.entries), "kid": kid, "outcome": "exported"},
+            evidence={"entry_count": len(self.entries), "kid": kid, "alg": signer.alg,
+                      "outcome": "exported"},
         )
         return bundle
 
 
-def verify_audit_bundle(bundle: dict, *, kid_to_pem: dict[str, bytes]) -> bool:
-    """Offline verifier — does NOT call cert_report (offline tooling)."""
+def verify_audit_bundle(
+    bundle: dict,
+    *,
+    kid_to_pem: dict[str, bytes],
+    kid_to_ml_dsa_pub: dict[str, bytes] | None = None,
+    require_pq: bool = False,
+) -> bool:
+    """Offline verifier: does NOT call cert_report (offline tooling).
+
+    ``kid_to_ml_dsa_pub`` maps a kid to its raw ML-DSA-65 public key on record.
+    A kid listed there must sign pqc-hybrid-v1 (no downgrade); ``require_pq``
+    refuses every Ed25519-only bundle.
+    """
     sig = bundle.get("signature")
     if sig is None:
         return False
@@ -159,7 +177,13 @@ def verify_audit_bundle(bundle: dict, *, kid_to_pem: dict[str, bytes]) -> bool:
         if not isinstance(pub, Ed25519PublicKey):
             return False
         body = {k: v for k, v in bundle.items() if k != "signature"}
-        pub.verify(base64.b64decode(sig["sig"]), canonical_json(body))
+        checked = verify_detached(
+            alg=sig.get("alg"), value=sig.get("sig"), message=canonical_json(body),
+            ed25519_pub=pub, ml_dsa_pub=(kid_to_ml_dsa_pub or {}).get(sig["kid"]),
+            pq_kid=sig.get("pq_kid"), require_pq=require_pq,
+        )
+        if not checked.ok:
+            return False
     except Exception:
         return False
 

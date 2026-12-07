@@ -25,7 +25,9 @@ classifiers = [
 ]
 dependencies = [
     "claude-agent-sdk>=0.1",
-    "cryptography>=41",  # Ed25519 signing in cert/* + emit script
+    "cryptography>=50",  # Ed25519 + ML-DSA-65 (pqc-hybrid-v1) signing in pq.py, cert/*
+    # Signs with a robot-md keystore's expanded ML-DSA-65 key (no seed) only.
+    "dilithium-py>=1.1",
     "fastapi>=0.110",
     "uvicorn[standard]>=0.27",
     "python-frontmatter>=1.0",
