@@ -46,9 +46,13 @@
   set of test vectors. Deny reasons and thought ids are unchanged. Requires
   `rcan>=3.11.0`. Small differences that callers can see: `AuthorizeResult`
   gains `timestamp_ms`, `Approver` gains optional `key_storage` and `purpose`
-  (a non-string value there is now a `ValueError`), and a negative or boolean
-  `max_age_s` passed in code falls back to 300 s (the
-  `ROBOT_MD_HITL_AUTHORIZE_MAX_AGE_S` parser already did this).
+  (a non-string value there is now a `ValueError`), an approver entry whose
+  `purpose` is set to anything but `hitl_approver` is now a `ValueError` and
+  such a signer is denied, and a `max_age_s` passed in code that is not a
+  finite non-negative number (NaN, infinity, negative, a bool) now denies the
+  approval ("max_age_s is invalid"). Before, NaN and infinity fell back to
+  300 s. Every change here is stricter; none widens what is accepted. The
+  `ROBOT_MD_HITL_AUTHORIZE_MAX_AGE_S` parser is unchanged.
 
 ## [0.5.0a15] - 2026-12-02
 

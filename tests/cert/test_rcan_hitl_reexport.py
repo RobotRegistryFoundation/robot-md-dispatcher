@@ -104,3 +104,18 @@ def test_a_changed_argument_voids_the_approval():
                                    now_ms=msg["timestamp_ms"] + 1000)
     assert not r.accepted
     assert "thought_id" in r.reason
+
+
+@pytest.mark.parametrize("bad", [-1, float("nan"), float("inf"), True])
+def test_an_invalid_max_age_denies_and_never_widens(bad):
+    msg = MESSAGES["plan_execute_authorize"]
+    envelope = rcan.hitl.envelope_from_pending(_pending_for(msg))
+    r = authorize.verify_authorize(msg, envelope=envelope, approvers=_approvers(),
+                                   now_ms=msg["timestamp_ms"] + 1000, max_age_s=bad)
+    assert not r.accepted and "max_age_s is invalid" in r.reason
+
+
+def test_an_approver_with_another_purpose_is_refused():
+    (case,) = VECTORS["manifest_safety_refused"]
+    with pytest.raises(ValueError, match="purpose"):
+        authorize.approvers_from_manifest(case["manifest_safety"])
