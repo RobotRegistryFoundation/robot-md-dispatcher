@@ -36,6 +36,20 @@
   under `hardened`, because a robot without the registry would refuse every
   signed command. The last open piece of the closed #40.
 
+### Changed
+
+- **The AUTHORIZE verifier now comes from `rcan.hitl` (rcan 3.11.0).**
+  `robot_md_gateway.cert.authorize` re-exports `invoke_thought_id`,
+  `approvers_from_manifest`, `verify_authorize`, `Approver`, `AuthorizeResult`,
+  `SpentApprovals` and the constants from there, so the old import path keeps
+  working and the gateway, robot-gate and the phone share one verifier and one
+  set of test vectors. Deny reasons and thought ids are unchanged. Requires
+  `rcan>=3.11.0`. Small differences that callers can see: `AuthorizeResult`
+  gains `timestamp_ms`, `Approver` gains optional `key_storage` and `purpose`
+  (a non-string value there is now a `ValueError`), and a negative or boolean
+  `max_age_s` passed in code falls back to 300 s (the
+  `ROBOT_MD_HITL_AUTHORIZE_MAX_AGE_S` parser already did this).
+
 ## [0.5.0a15] - 2026-12-02
 
 ### Changed (breaking for gateways that set none of the flags)
