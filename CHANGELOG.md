@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.0a17] - 2026-12-10
+
 ### Added
 
 - **pqc-hybrid-v1 signatures (ML-DSA-65, FIPS 204, and Ed25519 over the same
