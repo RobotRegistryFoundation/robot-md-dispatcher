@@ -32,7 +32,7 @@ dependencies = [
     "uvicorn[standard]>=0.27",
     "python-frontmatter>=1.0",
     "pydantic>=2.6",
-    "rcan>=3.4.0",
+    "rcan>=3.11.0",  # rcan.hitl: the AUTHORIZE verifier cert/authorize.py re-exports
     "jsonschema>=4.0",
     # Rust RFC 8785 for what the gateway hashes and signs (robot_md_gateway.canonical),
     # where graft-core ships a prebuilt wheel. Elsewhere rcan's encoder does it, same bytes.
